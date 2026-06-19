@@ -1,4 +1,4 @@
-# MDPASTE Portable
+﻿# MDPASTE Portable
 
 > Move Markdown from AI chats into Word / WPS / Office with less manual formatting.<br>
 > A Windows portable package based on upstream PasteMD, bundled with Pandoc and ready to run after extraction.
@@ -101,6 +101,7 @@ This repository also adds portable packaging files:
 
 - `MDPASTE.cmd`
 - `MdPaste-portable.cmd`
+- `MdPaste-portable-launcher.exe`
 - `portable-config.ps1`
 - `switch-startup.cmd`
 - `build-release.ps1`
@@ -138,7 +139,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-release.ps1
 Output:
 
 ```text
-dist\MDPASTE-portable-v0.1.2.zip
+dist\MDPASTE-portable-v0.1.8.zip
 ```
 
 Build the Windows installer after installing Inno Setup:
@@ -151,7 +152,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-installer.ps1
 Output:
 
 ```text
-dist\MDPASTE-Setup-v0.1.2.exe
+dist\MDPASTE-Setup-v0.1.8.exe
 ```
 
 The complete runnable package is distributed as a GitHub Release asset. The Git repository stores launcher scripts, packaging scripts, documentation, licenses, source notes, and identified modified resources.
