@@ -1,6 +1,6 @@
 ﻿# Modifications from Upstream PasteMD
 
-This repository redistributes upstream PasteMD `v0.1.6.8` as MDPASTE Portable `v0.1.8`.
+This repository redistributes upstream PasteMD `v0.1.6.8` as MDPASTE Portable `v0.1.9`.
 
 The release package includes the upstream application binary:
 
@@ -9,7 +9,7 @@ The release package includes the upstream application binary:
 
 The changes published in this repository include both portable packaging changes and modified upstream resource files that were visible in the packaged runtime.
 
-`v0.1.8` includes a PyInstaller archive patch applied to `MdPaste.exe`. The corresponding patch script is committed as `tools/patch_release_exe.py`.
+`v0.1.9` includes a PyInstaller archive patch applied to `MdPaste.exe`. The corresponding patch script is committed as `tools/patch_release_exe.py`.
 
 ## Modified Upstream Resource Files
 
@@ -119,7 +119,7 @@ If the folder is moved, users should run this script again to refresh the schedu
 
 Release packaging script.
 
-It creates `dist\MDPASTE-portable-v0.1.8.zip` from:
+It creates `dist\MDPASTE-portable-v0.1.9.zip` from:
 
 - upstream binary/runtime files: `MdPaste.exe`, `_internal`
 - native launcher: `MdPaste-portable-launcher.exe`
@@ -132,7 +132,7 @@ It intentionally does not include local runtime state such as `portable-data` co
 
 Builds the optional Windows installer using Inno Setup.
 
-It checks required runtime inputs, locates `ISCC.exe`, and produces `dist\MDPASTE-Setup-v0.1.8.exe`.
+It checks required runtime inputs, locates `ISCC.exe`, and produces `dist\MDPASTE-Setup-v0.1.9.exe`.
 
 ### `installer.iss`
 
@@ -147,8 +147,12 @@ Patch script for the bundled PyInstaller executable.
 It updates the embedded Python archive in `MdPaste.exe` to:
 
 - prefer clipboard HTML when ChatGPT fragment-copy HTML contains code blocks but plaintext has no Markdown fence;
+- prefer clipboard HTML whenever it contains KaTeX, MathJax, or MathML semantics, preventing rendered formulas from being damaged by Markdown plaintext parsing;
+- restore multiline bare LaTeX as display math before Markdown parsing when clipboard delimiters are missing;
+- keep blank-line-separated display-math fragments together and recover parenthesized bare inline formulas;
 - protect fenced code blocks, indented code blocks, and inline code from LaTeX/formula rewrites;
-- keep normal body formula conversion enabled.
+- keep normal body formula conversion enabled;
+- point the tray menu's About item to `https://github.com/yesooner/MDpaste`.
 
 ## Documentation and Compliance Files
 

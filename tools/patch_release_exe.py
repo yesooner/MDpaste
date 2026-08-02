@@ -18,7 +18,11 @@ NEW_CODE_BLOCK_PATTERN = (
     r"|(`+)[^\n]*?\3"
 )
 APP_VERSION_OLD = "0.1.6.9rc1"
-APP_VERSION_NEW = "0.1.8"
+APP_VERSION_CURRENT = "0.1.8"
+APP_VERSION_NEW = "0.1.9"
+ABOUT_URL_OLD = "http://pastemd.richqaq.cn"
+ABOUT_URL_MAC_OLD = "https://pastemd.richqaq.cn/macos"
+ABOUT_URL_NEW = "https://github.com/yesooner/MDpaste"
 
 PATCHED_CONVERT_LATEX_SOURCE = r'''
 def convert_latex_delimiters(
@@ -113,6 +117,219 @@ def convert_latex_delimiters(
             if start < i:
                 yield False, src[start:i]
 
+    def wrap_bare_latex_display_blocks(src: str) -> str:
+        """Recover multiline TeX blocks whose display delimiters were lost."""
+        normalized = src.replace("\r\n", "\n").replace("\r", "\n")
+        lines = normalized.split("\n")
+        boundary_markers = {"[", "]"}
+        existing_display_markers = {"$$", r"\[", r"\]"}
+        math_only_line = re.compile(r"^[0-9+\-*/=<>^_{}\[\](),.&|:;\\\s]+$")
+        command_re = re.compile(r"\\([A-Za-z]+)")
+        strong_commands = {
+            "boxed",
+            "boldsymbol",
+            "begin",
+            "end",
+            "frac",
+            "int",
+            "left",
+            "prod",
+            "right",
+            "sqrt",
+            "sum",
+        }
+
+        def is_formula_line(line: str) -> bool:
+            stripped = line.strip()
+            if not stripped:
+                return False
+            if stripped in existing_display_markers:
+                return False
+            if stripped in boundary_markers or math_only_line.fullmatch(stripped):
+                return True
+            if not command_re.search(stripped):
+                return False
+            if re.search(r"[\u3400-\u9fff]", stripped):
+                return False
+
+            residue = re.sub(
+                r"\\(?:text|operatorname)\s*\{[^{}]*\}", "", stripped
+            )
+            residue = re.sub(
+                r"\\(?:begin|end)\s*\{[A-Za-z*]+\}", "", residue
+            )
+            residue = re.sub(r"\\[A-Za-z]+", "", residue)
+            residue = re.sub(r"\\.", "", residue)
+            residue = re.sub(r"\{[A-Za-z]{1,3}\}", "", residue)
+            return re.search(r"[A-Za-z]{4,}", residue) is None
+
+        result = []
+        i = 0
+        while i < len(lines):
+            opening_marker = lines[i].strip()
+            if opening_marker in {"$$", r"\["}:
+                closing_marker = "$$" if opening_marker == "$$" else r"\]"
+                closing_index = i + 1
+                while (
+                    closing_index < len(lines)
+                    and lines[closing_index].strip() != closing_marker
+                ):
+                    closing_index += 1
+                if closing_index < len(lines):
+                    result.extend(lines[i : closing_index + 1])
+                    i = closing_index + 1
+                    continue
+
+            if not is_formula_line(lines[i]):
+                result.append(lines[i])
+                i += 1
+                continue
+
+            start = i
+            while i < len(lines):
+                if is_formula_line(lines[i]):
+                    i += 1
+                    continue
+                if not lines[i].strip():
+                    next_nonblank = i
+                    while next_nonblank < len(lines) and not lines[next_nonblank].strip():
+                        next_nonblank += 1
+                    if next_nonblank < len(lines) and is_formula_line(lines[next_nonblank]):
+                        i = next_nonblank
+                        continue
+                break
+            run = lines[start:i]
+            core = [line.strip() for line in run if line.strip()]
+            while core and core[0] in boundary_markers:
+                core.pop(0)
+            while core and core[-1] in boundary_markers:
+                core.pop()
+
+            body = "\n".join(core)
+            commands = command_re.findall(body)
+            bounded_by_existing_display = (
+                start > 0
+                and i < len(lines)
+                and lines[start - 1].strip() in {"$$", r"\["}
+                and lines[i].strip() in {"$$", r"\]"}
+            )
+            is_bare_display = (
+                len(core) >= 2
+                and len(commands) >= 3
+                and any(command in strong_commands for command in commands)
+                and "$$" not in body
+                and not bounded_by_existing_display
+            )
+            if is_bare_display:
+                result.extend(["$$", *core, "$$"])
+            else:
+                result.extend(run)
+
+        return "\n".join(result)
+
+    def wrap_bare_latex_inline_math(src: str) -> str:
+        """Wrap short parenthesized TeX expressions that lost `$` delimiters."""
+        result = []
+        n = len(src)
+        i = 0
+        command_re = re.compile(r"\\([A-Za-z]+)")
+        math_commands = {
+            "alpha", "beta", "gamma", "delta", "epsilon", "theta", "lambda",
+            "mu", "nu", "pi", "rho", "sigma", "tau", "phi", "psi", "omega",
+            "Delta", "Gamma", "Lambda", "Omega", "Phi", "Pi", "Psi", "Sigma",
+            "Theta", "Xi", "frac", "sqrt", "left", "right", "mathrm", "mathbf",
+            "boldsymbol", "hat", "bar", "sum", "prod", "int",
+        }
+
+        def find_closing_paren(start: int):
+            depth = 0
+            j = start
+            while j < n:
+                char = src[j]
+                if char == "\n":
+                    return None
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return j
+                j += 1
+            return None
+
+        def looks_like_inline_math(candidate: str) -> bool:
+            if re.search(r"[\u3400-\u9fff]", candidate):
+                return False
+            commands = command_re.findall(candidate)
+            if not commands or not any(command in math_commands for command in commands):
+                return False
+            residue = re.sub(r"\\[A-Za-z]+", "", candidate)
+            residue = re.sub(r"\{[A-Za-z]{1,3}\}", "", residue)
+            if re.search(r"[A-Za-z]{4,}", residue):
+                return False
+            return bool(re.search(r"[_^=+\-*/<>]", candidate))
+
+        def extend_math_suffix(end: int) -> int:
+            """Keep powers/subscripts attached to a recovered parenthesized term."""
+            suffix = re.match(
+                r"(?:\s*[\^_]\s*(?:\{[^{}\n]+\}|\\[A-Za-z]+|[A-Za-z0-9]+))+",
+                src[end + 1 :],
+            )
+            if suffix is None:
+                return end
+            return end + suffix.end()
+
+        while i < n:
+            if src.startswith("$$", i):
+                end = src.find("$$", i + 2)
+                if end == -1:
+                    result.append(src[i:])
+                    break
+                result.append(src[i : end + 2])
+                i = end + 2
+                continue
+            if src[i] == "$":
+                end = src.find("$", i + 1)
+                if end == -1:
+                    result.append(src[i])
+                    i += 1
+                    continue
+                result.append(src[i : end + 1])
+                i = end + 1
+                continue
+            if src[i] == "(":
+                end = find_closing_paren(i)
+                if end is not None:
+                    end = extend_math_suffix(end)
+                    candidate = src[i : end + 1]
+                    if looks_like_inline_math(candidate):
+                        result.extend(["$", candidate, "$"])
+                        i = end + 1
+                        continue
+            result.append(src[i])
+            i += 1
+
+        return "".join(result)
+
+    def normalize_display_math_artifacts(src: str) -> str:
+        """Repair Markdown artifacts without changing ordinary text."""
+        parts = src.split("$$")
+        for index in range(1, len(parts), 2):
+            lines = parts[index].split("\n")
+            has_integral = r"\int" in parts[index]
+            normalized_lines = []
+            for line in lines:
+                if re.fullmatch(r"[ \t]*={2,}[ \t]*", line):
+                    line = "="
+                elif has_integral:
+                    stripped = line.strip()
+                    if re.fullmatch(r",\s*d(?:[A-Za-z]|\\[A-Za-z]+)", stripped):
+                        leading = line[: len(line) - len(line.lstrip(" \t"))]
+                        line = leading + r"\," + stripped[1:].lstrip()
+                normalized_lines.append(line)
+            parts[index] = "\n".join(normalized_lines)
+        return "$$".join(parts)
+
     def process_segment(segment: str) -> str:
         segment = _unwrap_blockquoted_math(segment)
         segment = _convert_bare_bracket_display_math(segment)
@@ -120,12 +337,16 @@ def convert_latex_delimiters(
         if convert_standard_delimiters:
             segment = _convert_standard_latex_delimiters(segment)
 
+        segment = wrap_bare_latex_display_blocks(segment)
+        segment = wrap_bare_latex_inline_math(segment)
+
         if fix_single_dollar_block:
             segment = _fix_inline_math_spaces(segment)
             segment = _fix_single_dollar_blocks(segment)
 
         segment = _normalize_inline_math_segments(segment)
-        return _normalize_display_math_blocks(segment)
+        segment = _normalize_display_math_blocks(segment)
+        return normalize_display_math_artifacts(segment)
 
     def normalize_fenced_code_region(part: str) -> str:
         line_end = part.find("\n")
@@ -209,9 +430,9 @@ def convert_latex_delimiters(
             lines[0] = clean_fence_info_line(lines[0].rstrip("\n")) + newline
             first_line = lines[0].rstrip("\n")
             stripped = first_line[leading:]
-        if len(lines) >= 3 and lines[1].strip() == "":
+        while len(lines) >= 3 and lines[1].strip() == "":
             lines.pop(1)
-        if len(lines) >= 3 and lines[-2].strip() == "":
+        while len(lines) >= 3 and lines[-2].strip() == "":
             lines.pop(-2)
         if lines:
             part = "".join(lines)
@@ -238,8 +459,17 @@ def convert_latex_delimiters(
         return "".join(normalized)
 
     parts = []
+    plain_parts = []
     for is_code, part in split_code_regions(text):
-        parts.append(normalize_fenced_code_region(part) if is_code else process_segment(part))
+        if is_code:
+            if plain_parts:
+                parts.append(process_segment("".join(plain_parts)))
+                plain_parts = []
+            parts.append(normalize_fenced_code_region(part))
+        else:
+            plain_parts.append(part)
+    if plain_parts:
+        parts.append(process_segment("".join(plain_parts)))
     result = "".join(parts)
     return result.replace("\n```\n\n```\n", "\n```\n```\n").replace("\n~~~\n\n~~~\n", "\n~~~\n~~~\n")
 '''
@@ -250,8 +480,8 @@ def should_prefer_clipboard_text(html: str, text: str) -> bool:
     Prefer plaintext only when it really preserves Markdown/math structure.
 
     ChatGPT fragment copy exposes rich HTML for code blocks, while the Unicode
-    text clipboard format drops the Markdown fences. In that case HTML must win
-    so Pandoc can reconstruct fenced code blocks.
+    text clipboard format can drop Markdown fences and damage rendered formulas.
+    In those cases HTML must win so Pandoc can reconstruct the original structure.
     """
     if not text:
         return False
@@ -271,12 +501,8 @@ def should_prefer_clipboard_text(html: str, text: str) -> bool:
         return False
 
     soup = _parse_html(html)
-    if (
-        soup is not None
-        and _has_semantic_math_nodes(soup)
-        and is_fragmented_math_text(text)
-    ):
-        log("Clipboard text looks math-like but fragmented; HTML keeps semantic math, using HTML path")
+    if soup is not None and _has_semantic_math_nodes(soup):
+        log("Clipboard HTML keeps semantic math; using HTML path")
         return False
 
     return True
@@ -307,6 +533,15 @@ def replace_const(code, old, new):
     if changed:
         return code.replace(co_consts=tuple(consts)), True
     return code, False
+
+
+def contains_const(code, target):
+    for const in code.co_consts:
+        if const == target:
+            return True
+        if hasattr(const, "co_consts") and contains_const(const, target):
+            return True
+    return False
 
 
 def replace_code_object(code, target_name, replacement):
@@ -602,8 +837,30 @@ def main():
         "pastemd.utils.latex": latex_code,
         "pastemd.utils.html_analyzer": html_analyzer_code,
     }
+
+    tray_menu_code = marshal.loads(
+        extract_pyz_entry(original_pyz, toc_dict["pastemd.presentation.tray.menu"])
+    )
+    tray_menu_code, about_url_changed = replace_const(
+        tray_menu_code, ABOUT_URL_OLD, ABOUT_URL_NEW
+    )
+    tray_menu_code, about_url_mac_changed = replace_const(
+        tray_menu_code, ABOUT_URL_MAC_OLD, ABOUT_URL_NEW
+    )
+    if not (
+        about_url_changed
+        or about_url_mac_changed
+        or contains_const(tray_menu_code, ABOUT_URL_NEW)
+    ):
+        raise RuntimeError("Did not find the About page URL constants")
+    patched_entries["pastemd.presentation.tray.menu"] = tray_menu_code
+
     app_code = marshal.loads(extract_pyz_entry(original_pyz, toc_dict["pastemd"]))
     app_code, version_changed = replace_const(app_code, APP_VERSION_OLD, APP_VERSION_NEW)
+    app_code, current_version_changed = replace_const(
+        app_code, APP_VERSION_CURRENT, APP_VERSION_NEW
+    )
+    version_changed = version_changed or current_version_changed
     if version_changed:
         patched_entries["pastemd"] = app_code
 

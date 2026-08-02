@@ -127,9 +127,9 @@ class PortableLauncherTests(unittest.TestCase):
             ]
         )
 
-        self.assertIn("MDPASTE-portable-v0.1.8.zip", docs)
-        self.assertIn("MDPASTE Portable v0.1.8", docs)
-        self.assertIn('[string]$Version = "0.1.8"', docs)
+        self.assertIn("MDPASTE-portable-v0.1.9.zip", docs)
+        self.assertIn("MDPASTE Portable v0.1.9", docs)
+        self.assertIn('[string]$Version = "0.1.9"', docs)
         self.assertNotIn("MDPASTE-portable-v0.1.2.zip", docs)
         self.assertNotIn("Portable release version: `v0.1.2`", docs)
         self.assertNotIn("MDPASTE-portable-v0.1.7.2.zip", docs)

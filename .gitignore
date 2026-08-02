@@ -9,6 +9,8 @@ exe-verify-tmp/
 exe-analyze-tmp/
 exe-pref-verify/
 MdPaste.exe.before-*
+__pycache__/
+*.py[cod]
 
 # Release artifacts
 dist/
