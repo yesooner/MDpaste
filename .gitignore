@@ -2,12 +2,15 @@
 cache/
 portable-data/
 release-restore/
+release-restore-*/
 rollback-backup-generated-runtime/
 exe-extract-tmp/
 exe-verify-tmp/
 exe-analyze-tmp/
 exe-pref-verify/
 MdPaste.exe.before-*
+__pycache__/
+*.py[cod]
 
 # Release artifacts
 dist/

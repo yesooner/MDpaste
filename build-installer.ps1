@@ -1,5 +1,5 @@
-param(
-  [string]$Version = "0.1.2",
+﻿param(
+  [string]$Version = "0.1.9",
   [string]$InnoSetupCompiler = ""
 )
 
@@ -16,6 +16,7 @@ $required = @(
   "MdPaste.exe",
   "_internal\pandoc\pandoc.exe",
   "MDPASTE.cmd",
+  "MdPaste-portable-launcher.exe",
   "MdPaste-portable.cmd",
   "portable-config.ps1",
   "assets\icons\logo.ico"

@@ -1,10 +1,10 @@
-# Corresponding Source
+﻿# Corresponding Source
 
-MDPASTE Portable release `v0.1.1` redistributes upstream PasteMD `v0.1.6.8`.
+MDPASTE Portable release `v0.1.9` redistributes upstream PasteMD `v0.1.6.8`.
 
 The source published in this repository covers the visible modifications in this redistribution: modified upstream resource files, portable launcher scripts, configuration rewrite script, startup helper, packaging script, and documentation changes added for the portable release.
 
-`v0.1.1` additionally patches the bundled PyInstaller executable to fix ChatGPT web fragment copy handling and protect code blocks from formula rewrites. The corresponding patch script is published as `tools/patch_release_exe.py`.
+`v0.1.9` additionally patches the bundled PyInstaller executable to preserve semantic math copied from ChatGPT, recover display and inline LaTeX whose delimiters were lost, protect code blocks from formula rewrites, and point the tray About item to this project repository. The corresponding patch script is published as `tools/patch_release_exe.py`.
 
 Upstream corresponding source:
 
@@ -17,12 +17,15 @@ Packaging source in this repository:
 
 - `assets/icons/*`
 - `pastemd/i18n/locales/*`
+- `MdPaste-portable-launcher.exe`
 - `MDPASTE.cmd`
 - `MdPaste-portable.cmd`
 - `portable-config.ps1`
 - `switch-startup.cmd`
 - `build-release.ps1`
 - `tools/patch_release_exe.py`
+- `tools/MdPastePortableLauncher.cs`
+- `tools/build_portable_launcher.ps1`
 
 Detailed modifications from upstream are listed in `MODIFICATIONS.md`. The comparison against upstream `v0.1.6.8` is summarized in `UPSTREAM_COMPARISON.md`.
 
