@@ -5,12 +5,15 @@ import tempfile
 import zlib
 from pathlib import Path
 
+from bs4 import BeautifulSoup
+
 from tools import patch_release_exe as patcher
 from tools.patch_release_exe import (
     ABOUT_URL_MAC_OLD,
     ABOUT_URL_NEW,
     ABOUT_URL_OLD,
     PATCHED_CONVERT_LATEX_SOURCE,
+    PATCHED_PROTECT_BRACKETS_SOURCE,
     PATCHED_SHOULD_PREFER_CLIPBOARD_TEXT_SOURCE,
     PYZ_MAGIC,
     write_pyz,
@@ -55,6 +58,26 @@ def load_should_prefer_clipboard_text(*, semantic_math=False):
     }
     exec(PATCHED_SHOULD_PREFER_CLIPBOARD_TEXT_SOURCE, namespace)
     return namespace["should_prefer_clipboard_text"]
+
+
+def load_protect_brackets():
+    namespace = {
+        "BeautifulSoup": BeautifulSoup,
+        "_remove_col_tags": lambda soup: None,
+        "_protect_task_list_brackets": lambda soup: None,
+    }
+    exec(PATCHED_PROTECT_BRACKETS_SOURCE, namespace)
+    return lambda html: namespace["protect_brackets"](html, _opaque=True)
+
+
+def restore_protected_tex(text):
+    namespace = {
+        "log": lambda message: None,
+        "convert_latex_delimiters": lambda text, **options: text,
+        "normalize_markdown": lambda text: text,
+    }
+    exec(patcher.PATCHED_MARKDOWN_PROCESS_SOURCE, namespace)
+    return namespace["process"](None, text, {})
 
 
 class FenceInfoCleanupTests(unittest.TestCase):
@@ -383,6 +406,112 @@ class BareLatexInlineRecoveryTests(unittest.TestCase):
 
         self.assertEqual(self.convert(source), source)
 
+    def test_repairs_pandoc_fraction_subscript_and_restores_display_layout(self):
+        source = (
+            r"$\bar{\sigma} = \frac_{1}{V} \int_V "
+            r"\sigma(\mathbf{x}) dV$ "
+            r"$\bar{\varepsilon} = \frac_{1}{V} \int_V "
+            r"\varepsilon(\mathbf{x}) dV$"
+        )
+
+        result = self.convert(source)
+
+        self.assertEqual(
+            result,
+            "\n".join(
+                [
+                    "$$",
+                    r"\bar{\sigma} = \frac{1}{V} \int_V \sigma(\mathbf{x}) dV",
+                    "$$",
+                    "",
+                    "$$",
+                    r"\bar{\varepsilon} = \frac{1}{V} \int_V \varepsilon(\mathbf{x}) dV",
+                    "$$",
+                ]
+            ),
+        )
+        self.assertNotIn(r"\frac_", result)
+
+    def test_preserves_short_adjacent_inline_formulas(self):
+        source = r"$x$ $y$"
+
+        self.assertEqual(self.convert(source), source)
+
+    def test_does_not_repair_fraction_text_inside_code(self):
+        source = "```latex\n\\frac_{1}{V}\n```"
+
+        self.assertEqual(self.convert(source), source)
+
+    def test_protects_vertical_bar_inside_math_in_gfm_table(self):
+        source = (
+            r"| 模型 | 公式 |" "\n"
+            r"|---|---|" "\n"
+            r"| VAE | $q_\phi(z|x)$ |"
+        )
+
+        result = self.convert(source)
+
+        self.assertEqual(
+            result,
+            source.replace(r"z|x", r"z\vert{}x"),
+        )
+
+    def test_keeps_vertical_bar_in_math_outside_tables(self):
+        source = r"条件概率 $q_\phi(z|x)$ 保持原样。"
+
+        self.assertEqual(self.convert(source), source)
+
+
+class SemanticTexPreservationTests(unittest.TestCase):
+    def setUp(self):
+        self.protect = load_protect_brackets()
+
+    def test_replaces_inline_katex_rendering_with_original_annotation(self):
+        html = (
+            '<p>VAE '
+            '<span class="katex">'
+            '<span class="katex-mathml"><math><semantics>'
+            '<annotation encoding="application/x-tex">q_\\phi(z|x)</annotation>'
+            '</semantics></math></span>'
+            '<span class="katex-html">damaged rendered formula</span>'
+            '</span> end</p>'
+        )
+
+        result = restore_protected_tex(self.protect(html))
+
+        self.assertIn(r"$q_\phi(z|x)$", result)
+        self.assertNotIn("damaged rendered formula", result)
+
+    def test_preserves_display_fraction_and_subscript_braces(self):
+        tex = r"\frac{1}{N}\sum_{i=1}^{N}(y_i-\hat y_i)^2"
+        html = (
+            '<div><span class="katex-display"><span class="katex">'
+            '<span class="katex-mathml"><math display="block"><semantics>'
+            f'<annotation encoding="application/x-tex">{tex}</annotation>'
+            '</semantics></math></span>'
+            '<span class="katex-html">damaged rendered formula</span>'
+            '</span></span></div>'
+        )
+
+        result = restore_protected_tex(self.protect(html))
+
+        self.assertIn("$$\n" + tex + "\n$$", result)
+        self.assertNotIn("damaged rendered formula", result)
+
+    def test_unwraps_annotation_delimiters_without_nesting_them(self):
+        html = (
+            '<math display="block"><semantics>'
+            '<annotation encoding="application/x-tex">'
+            r'$$\frac{1}{B}\sum_{i=1}^{B}L_i$$'
+            '</annotation></semantics></math>'
+        )
+
+        result = restore_protected_tex(self.protect(html))
+
+        self.assertEqual(result.count("$$"), 2)
+        self.assertIn(r"\frac{1}{B}\sum_{i=1}^{B}L_i", result)
+        self.assertNotIn("$$$$", result)
+
 
 class AboutUrlPatchTests(unittest.TestCase):
     def test_replaces_both_upstream_about_urls(self):
@@ -433,6 +562,33 @@ class PyzWriterTests(unittest.TestCase):
             self.assertEqual(data[:4], PYZ_MAGIC)
             self.assertEqual(py_magic, b"\xf3\r\r\n")
             self.assertEqual(written_toc[0][0], "sample")
+
+
+class PandocFenceInfoPatternTests(unittest.TestCase):
+    def test_cleanup_does_not_consume_first_python_code_line(self):
+        markdown = "```python\nDEAP\n```\n"
+
+        result = re.sub(
+            patcher.PANDOC_FENCE_INFO_PATTERN_NEW,
+            r"\1",
+            markdown,
+        )
+
+        self.assertEqual(result, markdown)
+
+    def test_cleanup_keeps_code_after_same_line_fence_attributes(self):
+        markdown = '```python id="c2m9kk"\nfrom pymoo import NSGA2\n```\n'
+
+        result = re.sub(
+            patcher.PANDOC_FENCE_INFO_PATTERN_NEW,
+            r"\1",
+            markdown,
+        )
+
+        self.assertEqual(
+            result,
+            "```python\nfrom pymoo import NSGA2\n```\n",
+        )
 
 
 class PythonMagicGuardTests(unittest.TestCase):
@@ -514,8 +670,8 @@ class AppVersionPatchTests(unittest.TestCase):
         APP_VERSION_NEW = getattr(patcher, "APP_VERSION_NEW", None)
 
         self.assertEqual(APP_VERSION_OLD, "0.1.6.9rc1")
-        self.assertEqual(APP_VERSION_CURRENT, "0.1.8")
-        self.assertEqual(APP_VERSION_NEW, "0.1.9")
+        self.assertEqual(APP_VERSION_CURRENT, "0.1.9")
+        self.assertEqual(APP_VERSION_NEW, "0.1.10")
 
         raw_code = compile('VERSION = "0.1.6.9rc1"\n', "pastemd/__init__.py", "exec")
         patched, changed = patcher.replace_const(raw_code, APP_VERSION_OLD, APP_VERSION_NEW)
@@ -524,7 +680,7 @@ class AppVersionPatchTests(unittest.TestCase):
         self.assertIn(APP_VERSION_NEW, patched.co_consts)
         self.assertNotIn(APP_VERSION_OLD, patched.co_consts)
 
-        current_code = compile('VERSION = "0.1.8"\n', "pastemd/__init__.py", "exec")
+        current_code = compile('VERSION = "0.1.9"\n', "pastemd/__init__.py", "exec")
         patched, changed = patcher.replace_const(
             current_code, APP_VERSION_CURRENT, APP_VERSION_NEW
         )

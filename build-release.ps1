@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "0.1.9"
+  [string]$Version = "0.1.10"
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,10 +59,12 @@ $include = @(
   "README.md",
   "i18n",
   "RELEASE_NOTES.md",
+  "CHANGELOG.md",
   "MODIFICATIONS.md",
   "UPSTREAM_COMPARISON.md",
   "SOURCE.md",
   "tools",
+  "tests",
   "LICENSE",
   "NOTICE.md"
 )

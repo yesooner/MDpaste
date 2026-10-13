@@ -1,6 +1,6 @@
 ﻿#define AppName "MDPASTE"
 #ifndef AppVersion
-#define AppVersion "0.1.9"
+#define AppVersion "0.1.10"
 #endif
 #define AppPublisher "yesooner"
 #define AppExeName "MdPaste.exe"
@@ -35,6 +35,7 @@ Source: "assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs
 Source: "pastemd\*"; DestDir: "{app}\pastemd"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "i18n\*"; DestDir: "{app}\i18n"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "tools\*"; DestDir: "{app}\tools"; Excludes: "__pycache__\*,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "tests\*"; DestDir: "{app}\tests"; Excludes: "__pycache__\*,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "MDPASTE.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "MdPaste-portable-launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "MdPaste-portable.cmd"; DestDir: "{app}"; Flags: ignoreversion
@@ -42,6 +43,7 @@ Source: "portable-config.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "switch-startup.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "RELEASE_NOTES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "MODIFICATIONS.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "UPSTREAM_COMPARISON.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "SOURCE.md"; DestDir: "{app}"; Flags: ignoreversion

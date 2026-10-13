@@ -5,7 +5,7 @@ Comparison target:
 - Upstream repository: https://github.com/RICHQAQ/PasteMD
 - Upstream tag: `v0.1.6.8`
 - Upstream commit: `84b2cea1f291d910d4cf2d0a1fbc829f6bfec524`
-- Local portable release: `v0.1.9`
+- Local portable release: `v0.1.10`
 
 The local package was compared against the upstream source ZIP for `v0.1.6.8`.
 
@@ -47,7 +47,7 @@ These files are not upstream PasteMD files. They were added for the portable Win
 | `build-release.ps1` | builds the Release ZIP |
 | `build-installer.ps1` | builds the optional Inno Setup installer |
 | `installer.iss` | Inno Setup project file |
-| `tools/patch_release_exe.py` | applies the v0.1.9 executable compatibility patch |
+| `tools/patch_release_exe.py` | applies the v0.1.10 executable compatibility patch |
 | `tools/MdPastePortableLauncher.cs` | native no-console portable launcher source |
 | `tools/build_portable_launcher.ps1` | builds the native portable launcher |
 | `README.md` | user and maintenance documentation |
@@ -60,4 +60,4 @@ These files are not upstream PasteMD files. They were added for the portable Win
 
 ## Limitations
 
-The local portable package does not contain full readable Python source files outside `MdPaste.exe`. The v0.1.9 executable compatibility patch is documented and reproduced by `tools/patch_release_exe.py`.
+The local portable package does not contain full readable Python source files outside `MdPaste.exe`. The v0.1.10 executable compatibility patch is documented and reproduced by `tools/patch_release_exe.py`.

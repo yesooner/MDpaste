@@ -1,19 +1,30 @@
-# MDPASTE Portable v0.1.9
+# MDPASTE Portable v0.1.10
 
 ## Assets
 
-- `MDPASTE-portable-v0.1.9.zip`: portable package. Extract and start `MdPaste-portable-launcher.exe`. This ZIP includes `MdPaste.exe`.
-- `MDPASTE-Setup-v0.1.9.exe`: optional Windows installer built with Inno Setup. The installer also includes `MdPaste.exe`.
+- `MDPASTE-portable-v0.1.10.zip`: portable package. Extract and start `MdPaste-portable-launcher.exe`. This ZIP includes `MdPaste.exe`.
+- `MDPASTE-Setup-v0.1.10.exe`: optional Windows installer built with Inno Setup. The installer also includes `MdPaste.exe`.
 
 ## What Changed
 
-- Fixed ChatGPT formula copies whose plaintext representation lost LaTeX delimiters and turned `_` characters into Markdown emphasis.
-- Clipboard HTML is now preferred whenever it contains KaTeX, MathJax, or MathML semantics.
-- Multiline bare LaTeX is restored as display math before Markdown parsing when the clipboard has lost its delimiters.
-- Blank lines inside a copied display formula no longer split it into separate formula and plaintext regions.
-- Parenthesized inline formulas such as `((\sigma_1-\sigma_3)/2)` are restored with `$...$` delimiters.
-- Changed the tray menu's About item to open <https://github.com/yesooner/MDpaste>.
-- Kept the existing fenced-code, inline-code, and portable-launcher compatibility fixes.
+- Preserve original TeX annotations through HTML cleanup, Pandoc conversion, and Markdown normalization. Fractions, subscripts, braces, aligned formulas, matrices, and Chinese labels retain their original source.
+- Fix the matrix normalizer that removed a backslash when a row break was immediately followed by a TeX command.
+- Repair known malformed fractions such as `\frac_12` and `\frac{{numerator}{denominator}}` when only Markdown is available.
+- Collapse duplicated display-math wrappers without merging adjacent formulas.
+- Protect vertical bars inside table formulas from creating extra Markdown columns.
+- Fix fenced-code cleanup that consumed the first code line, including Python imports and single-line code blocks.
+- Point update detection to this repository's GitHub Releases API, and report the embedded app version as `0.1.10`.
+- Keep the existing portable launcher and Office conversion behavior; internal math-protection markers stay within the Markdown workflow.
+
+## Validation
+
+- Unit tests and integration tests passed with the bundled Pandoc and the actual EXE preprocessors.
+- 562 formulas from the reported multiscale and plate/shell examples were verified to retain their TeX source through the HTML-to-Markdown pipeline.
+- The portable ZIP and Windows installer both include the patched `MdPaste.exe` and bundled Pandoc.
+
+## Known Limitations
+
+Original TeX preservation requires a source annotation in the copied HTML. When the clipboard contains only already-damaged text, automatic repairs cover known unambiguous patterns; missing matrix rows or arbitrary brace placement cannot always be reconstructed reliably.
 
 ## Compatibility Fixes Kept
 
@@ -35,7 +46,7 @@
 
 This project should use SemVer-style release names going forward:
 
-- Patch fixes: `0.1.7.1`, `0.1.8`, `0.1.9`
+- Patch fixes: `0.1.7.1`, `0.1.8`, `0.1.10`
 - New compatible features: `0.2.0`
 - Stable public release: `1.0.0`
 
@@ -55,6 +66,6 @@ MDPASTE converts copied Markdown, including AI chat answers, into formatted past
 ## License and Source
 
 - Upstream project: <https://github.com/RICHQAQ/PasteMD>
-- Portable release version: `v0.1.9`
+- Portable release version: `v0.1.10`
 - Upstream corresponding source: <https://github.com/RICHQAQ/PasteMD/tree/v0.1.6.8>
 - License: AGPL-3.0. The release keeps `LICENSE`, `NOTICE.md`, and `SOURCE.md`.

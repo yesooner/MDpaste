@@ -18,11 +18,15 @@ NEW_CODE_BLOCK_PATTERN = (
     r"|(`+)[^\n]*?\3"
 )
 APP_VERSION_OLD = "0.1.6.9rc1"
-APP_VERSION_CURRENT = "0.1.8"
-APP_VERSION_NEW = "0.1.9"
+APP_VERSION_CURRENT = "0.1.9"
+APP_VERSION_NEW = "0.1.10"
+UPDATE_API_OLD = "https://api.github.richqaq.cn/repos/RICHQAQ/PasteMD/releases/latest"
+UPDATE_API_NEW = "https://api.github.com/repos/yesooner/MDpaste/releases/latest"
 ABOUT_URL_OLD = "http://pastemd.richqaq.cn"
 ABOUT_URL_MAC_OLD = "https://pastemd.richqaq.cn/macos"
 ABOUT_URL_NEW = "https://github.com/yesooner/MDpaste"
+PANDOC_FENCE_INFO_PATTERN_OLD = r"(```\s*\w+)\s+[^\n]+"
+PANDOC_FENCE_INFO_PATTERN_NEW = r"(```[ \t]*\w+)[ \t]+[^\n]+"
 
 PATCHED_CONVERT_LATEX_SOURCE = r'''
 def convert_latex_delimiters(
@@ -311,6 +315,144 @@ def convert_latex_delimiters(
 
         return "".join(result)
 
+    def repair_invalid_fraction_commands(src: str) -> str:
+        """Repair Pandoc output such as ``\frac_{1}{V}`` inside math only."""
+        fraction = re.compile(r"(?<!\\)\\frac(?![A-Za-z])")
+
+        def atom(text, pos):
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos == len(text):
+                return None
+            if text[pos] == "{":
+                start = pos + 1
+                depth = 1
+                pos += 1
+                while pos < len(text):
+                    if text[pos] == "\\" and pos + 1 < len(text) and text[pos + 1] in "{}":
+                        pos += 2
+                        continue
+                    if text[pos] == "{":
+                        depth += 1
+                    elif text[pos] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            return text[start:pos], pos + 1
+                    pos += 1
+                return None
+            if text[pos].isalnum():
+                return text[pos], pos + 1
+            command = re.match(r"\\[A-Za-z]+", text[pos:])
+            if command:
+                return command.group(0), pos + command.end()
+            return None
+
+        def repair_body(body: str) -> str:
+            pieces = []
+            cursor = 0
+            search = 0
+            while True:
+                match = fraction.search(body, search)
+                if match is None:
+                    break
+                pos = match.end()
+                while pos < len(body) and body[pos].isspace():
+                    pos += 1
+                replacement = None
+                end = match.end()
+                if pos < len(body) and body[pos] == "_":
+                    numerator = atom(body, pos + 1)
+                    denominator = atom(body, numerator[1]) if numerator else None
+                    if denominator:
+                        replacement = r"\frac{" + numerator[0] + "}{" + denominator[0] + "}"
+                        end = denominator[1]
+                elif pos < len(body) and body[pos] == "{":
+                    outer = atom(body, pos)
+                    # Exact malformed shape: \frac{{numerator}{denominator}}.
+                    following = body[outer[1]:].lstrip() if outer else ""
+                    if outer and outer[0].startswith("{") and not following.startswith("{"):
+                        numerator = atom(outer[0], 0)
+                        denominator = atom(outer[0], numerator[1]) if numerator else None
+                        if denominator and denominator[1] == len(outer[0]):
+                            replacement = r"\frac{" + numerator[0] + "}{" + denominator[0] + "}"
+                            end = outer[1]
+                if replacement is not None:
+                    pieces.extend([body[cursor:match.start()], replacement])
+                    cursor = end
+                search = end
+            pieces.append(body[cursor:])
+            return "".join(pieces)
+
+        result = []
+        n = len(src)
+        i = 0
+        while i < n:
+            if src.startswith("$$", i):
+                end = src.find("$$", i + 2)
+                if end == -1:
+                    result.append(src[i:])
+                    break
+                result.extend(["$$", repair_body(src[i + 2 : end]), "$$"])
+                i = end + 2
+                continue
+            if src[i] == "$":
+                end = src.find("$", i + 1)
+                if end == -1:
+                    result.append(src[i:])
+                    break
+                result.extend(["$", repair_body(src[i + 1 : end]), "$"])
+                i = end + 1
+                continue
+            result.append(src[i])
+            i += 1
+
+        return "".join(result)
+
+    def protect_math_pipes_in_markdown_tables(src: str) -> str:
+        """Keep TeX vertical bars from becoming GFM table separators."""
+        inline_math = re.compile(r"(?<!\\)\$([^$\n]+)(?<!\\)\$")
+
+        def protect_formula(match):
+            body = re.sub(r"(?<!\\)\|", r"\\vert{}", match.group(1))
+            return "$" + body + "$"
+
+        result = []
+        for line in src.split("\n"):
+            if line.lstrip(" \t").startswith("|"):
+                line = inline_math.sub(protect_formula, line)
+            result.append(line)
+        return "\n".join(result)
+
+    def promote_standalone_complex_inline_math(src: str) -> str:
+        """Restore display layout when HTML conversion emits math-only `$...$`."""
+        math_only_line = re.compile(r"^\s*(?:\$[^$\n]+\$\s*)+$")
+        inline_formula = re.compile(r"\$([^$\n]+)\$")
+        display_signal = re.compile(
+            r"\\(?:begin|frac|int|prod|sqrt|sum)\b"
+        )
+        result = []
+
+        for line in src.split("\n"):
+            if not math_only_line.fullmatch(line):
+                result.append(line)
+                continue
+
+            formulas = inline_formula.findall(line)
+            should_promote = formulas and all(
+                "=" in formula and display_signal.search(formula)
+                for formula in formulas
+            )
+            if not should_promote:
+                result.append(line)
+                continue
+
+            for index, formula in enumerate(formulas):
+                if index:
+                    result.append("")
+                result.extend(["$$", formula.strip(), "$$"])
+
+        return "\n".join(result)
+
     def normalize_display_math_artifacts(src: str) -> str:
         """Repair Markdown artifacts without changing ordinary text."""
         parts = src.split("$$")
@@ -331,6 +473,14 @@ def convert_latex_delimiters(
         return "$$".join(parts)
 
     def process_segment(segment: str) -> str:
+        # Collapse only a complete duplicated wrapper, leaving the boundary
+        # between two ordinary adjacent display formulas intact.
+        segment = re.sub(
+            r"(?m)^([ \t]*)\$\$[ \t]*\n[ \t]*\$\$[ \t]*\n"
+            r"([^$]+?)\n[ \t]*\$\$[ \t]*\n[ \t]*\$\$[ \t]*(?=\n|$)",
+            lambda match: match.group(1) + "$$\n" + match.group(2) + "\n" + match.group(1) + "$$",
+            segment,
+        )
         segment = _unwrap_blockquoted_math(segment)
         segment = _convert_bare_bracket_display_math(segment)
 
@@ -345,6 +495,9 @@ def convert_latex_delimiters(
             segment = _fix_single_dollar_blocks(segment)
 
         segment = _normalize_inline_math_segments(segment)
+        segment = repair_invalid_fraction_commands(segment)
+        segment = protect_math_pipes_in_markdown_tables(segment)
+        segment = promote_standalone_complex_inline_math(segment)
         segment = _normalize_display_math_blocks(segment)
         return normalize_display_math_artifacts(segment)
 
@@ -472,6 +625,177 @@ def convert_latex_delimiters(
         parts.append(process_segment("".join(plain_parts)))
     result = "".join(parts)
     return result.replace("\n```\n\n```\n", "\n```\n```\n").replace("\n~~~\n\n~~~\n", "\n~~~\n~~~\n")
+'''
+
+PATCHED_PROTECT_BRACKETS_SOURCE = r'''
+def protect_brackets(html: str, **options) -> str:
+    """Preserve original TeX annotations before Pandoc reads rendered math."""
+    soup = BeautifulSoup(html, "html.parser")
+    _opaque = options.get("_opaque", False)
+    _remove_col_tags(soup)
+    _protect_task_list_brackets(soup)
+
+    def source_node(tex, display):
+        kind = "D" if display else "I"
+        encoded = tex.encode("utf-8").hex()
+        node = soup.new_tag("div" if display else "span")
+        if _opaque:
+            node.string = "MDPASTETEX" + kind + encoded + "ENDMDPASTETEX"
+        else:
+            node["data-mdpaste-tex"] = kind + encoded
+            node.string = ("\\[\n" + tex + "\n\\]") if display else ("\\(" + tex + "\\)")
+        return node
+
+    for node in list(soup.find_all(attrs={"data-mdpaste-tex": True})):
+        encoded = str(node.get("data-mdpaste-tex", ""))
+        try:
+            if encoded[:1] not in ("D", "I"):
+                continue
+            tex = bytes.fromhex(encoded[1:]).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            continue
+        node.replace_with(source_node(tex, encoded[0] == "D"))
+
+    for annotation in list(soup.find_all("annotation")):
+        encoding = str(annotation.get("encoding", "")).strip().lower()
+        if encoding not in (
+            "application/x-tex",
+            "application/tex",
+            "text/latex",
+        ):
+            continue
+
+        math = annotation.find_parent("math")
+        if math is None or annotation.parent is None:
+            continue
+
+        tex = annotation.get_text("", strip=False).strip()
+        if not tex:
+            continue
+
+        display = str(math.get("display", "")).strip().lower() in (
+            "block",
+            "true",
+        )
+        if tex.startswith("$$") and tex.endswith("$$") and len(tex) >= 4:
+            tex = tex[2:-2].strip()
+            display = True
+        elif tex.startswith(r"\[") and tex.endswith(r"\]"):
+            tex = tex[2:-2].strip()
+            display = True
+        elif tex.startswith("$") and tex.endswith("$") and len(tex) >= 2:
+            tex = tex[1:-1].strip()
+        elif tex.startswith(r"\(") and tex.endswith(r"\)"):
+            tex = tex[2:-2].strip()
+
+        container = math
+        node = math.parent
+        while node is not None:
+            name = getattr(node, "name", None)
+            if not name:
+                break
+            classes = node.get("class", [])
+            if isinstance(classes, str):
+                classes = classes.split()
+            classes = [str(value).lower() for value in classes]
+
+            if name == "mjx-container":
+                container = node
+                display = display or str(node.get("display", "")).lower() in (
+                    "block",
+                    "true",
+                )
+                break
+            if "katex" in classes:
+                container = node
+            if "katex-display" in classes:
+                container = node
+                display = True
+                break
+            if name in ("p", "li", "td", "th", "body", "html"):
+                break
+            node = node.parent
+
+        if container.find_parent(["pre", "code"]) is not None:
+            continue
+        # Keep source opaque through HTML cleanup, Pandoc, and legacy TeX
+        # normalization. Hex is reversible UTF-8 encoding, not a checksum.
+        container.replace_with(source_node(tex, display))
+
+    return str(soup)
+'''
+
+PATCHED_HTML_PROCESS_SOURCE = r'''
+def process(self, html: str, config: dict) -> str:
+    from pastemd.utils.html_formatter import protect_brackets
+
+    log("Preprocessing HTML content")
+    # Extract source before SVG removal, br cleanup, or CSS rewriting.
+    soup = BeautifulSoup(protect_brackets(html), "html.parser")
+    clean_html_content(soup, config)
+    html_formatting = config.get("html_formatting") or config.get("Html_formatting") or {}
+    if not isinstance(html_formatting, dict):
+        html_formatting = {}
+    if html_formatting.get("strikethrough_to_del", True):
+        convert_strikethrough_to_del(soup)
+    if html_formatting.get("css_font_to_semantic", True):
+        convert_css_font_to_semantic(soup)
+    if html_formatting.get("bold_first_row_to_header", False):
+        promote_bold_first_row_to_header(soup)
+    html_output = str(soup)
+    if "<!DOCTYPE" not in html_output.upper():
+        html_output = "<!DOCTYPE html>\n<meta charset='utf-8'>\n" + html_output
+    return html_output
+'''
+
+PATCHED_MARKDOWN_PROCESS_SOURCE = r'''
+def process(self, markdown: str, config: dict) -> str:
+    import re
+
+    log("Preprocessing Markdown content")
+    if config.get("latex_support", True):
+        markdown = convert_latex_delimiters(
+            markdown,
+            fix_single_dollar_block=config.get("fix_single_dollar_block", True),
+            convert_standard_delimiters=config.get("convert_standard_latex_delimiters", False),
+        )
+    if config.get("normalize_markdown", True):
+        markdown = normalize_markdown(markdown)
+
+    pattern = re.compile(r"MDPASTETEX([DI])([0-9a-f]+)ENDMDPASTETEX")
+    def restore(match):
+        try:
+            tex = bytes.fromhex(match.group(2)).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return match.group(0)
+        # A table cell cannot contain multiline Markdown or raw pipe separators.
+        start = markdown.rfind("\n", 0, match.start()) + 1
+        end = markdown.find("\n", match.end())
+        if end == -1:
+            end = len(markdown)
+        in_table = markdown[start:end].lstrip(" \t").startswith("|")
+        if in_table:
+            tex = re.sub(r"(?<!\\)\|", r"\\vert{}", tex)
+            tex = re.sub(r"[\r\n]+", " ", tex)
+        if match.group(1) == "D" and not in_table:
+            return "$$\n" + tex + "\n$$"
+        return "$" + tex + "$"
+
+    return pattern.sub(restore, markdown)
+'''
+
+PATCHED_MATRIX_BREAKS_SOURCE = r'''
+def _normalize_matrix_environment_breaks(text: str) -> str:
+    """Preserve TeX row breaks and the following command verbatim."""
+    return text
+'''
+
+PATCHED_PANDOC_MARKDOWN_SOURCE = r'''
+def convert_html_to_markdown_text(self, html_text: str) -> str:
+    # Opaque tokens are restricted to the Markdown workflow, whose final
+    # preprocessor restores them. DOCX/RTF/LaTeX conversions receive normal TeX.
+    html_text = protect_brackets(html_text, _opaque=True)
+    return self._convert_html_to_md(html_text)
 '''
 
 PATCHED_SHOULD_PREFER_CLIPBOARD_TEXT_SOURCE = r'''
@@ -819,6 +1143,13 @@ def main():
     )
     if not function_changed:
         raise RuntimeError("Did not find convert_latex_delimiters code object")
+    latex_code, matrix_changed = replace_code_object(
+        latex_code,
+        "_normalize_matrix_environment_breaks",
+        compile_replacement_function(PATCHED_MATRIX_BREAKS_SOURCE, "_normalize_matrix_environment_breaks"),
+    )
+    if not matrix_changed:
+        raise RuntimeError("Did not find matrix row-break normalizer")
 
     html_analyzer_code = marshal.loads(
         extract_pyz_entry(original_pyz, toc_dict["pastemd.utils.html_analyzer"])
@@ -837,6 +1168,66 @@ def main():
         "pastemd.utils.latex": latex_code,
         "pastemd.utils.html_analyzer": html_analyzer_code,
     }
+
+    html_formatter_code = marshal.loads(
+        extract_pyz_entry(original_pyz, toc_dict["pastemd.utils.html_formatter"])
+    )
+    replacement = compile_replacement_function(
+        PATCHED_PROTECT_BRACKETS_SOURCE,
+        "protect_brackets",
+    )
+    html_formatter_code, protect_brackets_changed = replace_code_object(
+        html_formatter_code,
+        "protect_brackets",
+        replacement,
+    )
+    if not protect_brackets_changed:
+        raise RuntimeError("Did not find protect_brackets code object")
+    patched_entries["pastemd.utils.html_formatter"] = html_formatter_code
+
+    for module_name, source in (
+        ("pastemd.service.preprocessor.html", PATCHED_HTML_PROCESS_SOURCE),
+        ("pastemd.service.preprocessor.markdown", PATCHED_MARKDOWN_PROCESS_SOURCE),
+    ):
+        module_code = marshal.loads(
+            extract_pyz_entry(original_pyz, toc_dict[module_name])
+        )
+        module_code, changed = replace_code_object(
+            module_code, "process", compile_replacement_function(source, "process")
+        )
+        if not changed:
+            raise RuntimeError(f"Did not find process in {module_name}")
+        patched_entries[module_name] = module_code
+
+    pandoc_code = marshal.loads(
+        extract_pyz_entry(original_pyz, toc_dict["pastemd.integrations.pandoc"])
+    )
+    pandoc_code, fence_pattern_changed = replace_const(
+        pandoc_code,
+        PANDOC_FENCE_INFO_PATTERN_OLD,
+        PANDOC_FENCE_INFO_PATTERN_NEW,
+    )
+    if not (
+        fence_pattern_changed
+        or contains_const(pandoc_code, PANDOC_FENCE_INFO_PATTERN_NEW)
+    ):
+        raise RuntimeError("Did not find the Pandoc fence-info cleanup pattern")
+    pandoc_code, wrapper_changed = replace_code_object(
+        pandoc_code,
+        "convert_html_to_markdown_text",
+        compile_replacement_function(PATCHED_PANDOC_MARKDOWN_SOURCE, "convert_html_to_markdown_text"),
+    )
+    if not wrapper_changed:
+        raise RuntimeError("Did not find Markdown conversion wrapper")
+    patched_entries["pastemd.integrations.pandoc"] = pandoc_code
+
+    update_code = marshal.loads(
+        extract_pyz_entry(original_pyz, toc_dict["pastemd.utils.version_checker"])
+    )
+    update_code, update_changed = replace_const(update_code, UPDATE_API_OLD, UPDATE_API_NEW)
+    if not (update_changed or contains_const(update_code, UPDATE_API_NEW)):
+        raise RuntimeError("Did not find the update-check API URL")
+    patched_entries["pastemd.utils.version_checker"] = update_code
 
     tray_menu_code = marshal.loads(
         extract_pyz_entry(original_pyz, toc_dict["pastemd.presentation.tray.menu"])
@@ -861,6 +1252,10 @@ def main():
         app_code, APP_VERSION_CURRENT, APP_VERSION_NEW
     )
     version_changed = version_changed or current_version_changed
+    app_code, legacy_version_changed = replace_const(app_code, "0.1.8", APP_VERSION_NEW)
+    version_changed = version_changed or legacy_version_changed
+    if not (version_changed or contains_const(app_code, APP_VERSION_NEW)):
+        raise RuntimeError("Did not find the embedded application version")
     if version_changed:
         patched_entries["pastemd"] = app_code
 

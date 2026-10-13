@@ -1,10 +1,10 @@
 ﻿# Corresponding Source
 
-MDPASTE Portable release `v0.1.9` redistributes upstream PasteMD `v0.1.6.8`.
+MDPASTE Portable release `v0.1.10` redistributes upstream PasteMD `v0.1.6.8`.
 
 The source published in this repository covers the visible modifications in this redistribution: modified upstream resource files, portable launcher scripts, configuration rewrite script, startup helper, packaging script, and documentation changes added for the portable release.
 
-`v0.1.9` additionally patches the bundled PyInstaller executable to preserve semantic math copied from ChatGPT, recover display and inline LaTeX whose delimiters were lost, protect code blocks from formula rewrites, and point the tray About item to this project repository. The corresponding patch script is published as `tools/patch_release_exe.py`.
+`v0.1.10` patches the bundled PyInstaller executable to preserve original TeX annotations throughout HTML-to-Markdown conversion, retain matrix row breaks, repair known malformed fractions and duplicated math delimiters, preserve code-block first lines, and check updates against this project's GitHub Releases. The corresponding modified Python functions are published in `tools/patch_release_exe.py`; end-to-end regression tests are in `tests/test_math_conversion_integration.py`.
 
 Upstream corresponding source:
 
