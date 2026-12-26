@@ -9,6 +9,7 @@ using System.Windows.Forms;
 internal static class MdPastePortableLauncher
 {
     private const string AppExeName = "MdPaste.exe";
+    private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
     [STAThread]
     private static int Main()
@@ -105,18 +106,18 @@ internal static class MdPastePortableLauncher
 
         var serializer = new JavaScriptSerializer();
         var config = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        bool withBom = false;
         if (File.Exists(configPath))
         {
-            string existingJson = File.ReadAllText(configPath, Encoding.UTF8);
-            if (!string.IsNullOrWhiteSpace(existingJson))
+            string existingJson = StrictUtf8.GetString(File.ReadAllBytes(configPath));
+            withBom = existingJson.Length > 0 && existingJson[0] == '\uFEFF';
+            var parsedDict = serializer.DeserializeObject(withBom ? existingJson.Substring(1) : existingJson)
+                as Dictionary<string, object>;
+            if (parsedDict == null)
             {
-                object parsed = serializer.DeserializeObject(existingJson);
-                var parsedDict = parsed as Dictionary<string, object>;
-                if (parsedDict != null)
-                {
-                    config = new Dictionary<string, object>(parsedDict, StringComparer.OrdinalIgnoreCase);
-                }
+                throw new InvalidDataException("Invalid config.json. The original file was left unchanged.");
             }
+            config = new Dictionary<string, object>(parsedDict, StringComparer.OrdinalIgnoreCase);
         }
 
         config["pandoc_path"] = pandocPath;
@@ -129,9 +130,40 @@ internal static class MdPastePortableLauncher
         SetDefault(config, "fix_single_dollar_block", true);
         SetDefault(config, "convert_standard_latex_delimiters", true);
 
-        var utf8NoBom = new UTF8Encoding(false);
-        File.WriteAllText(configPath, serializer.Serialize(config), utf8NoBom);
-        File.WriteAllText(markerPath, home, utf8NoBom);
+        WriteAtomically(configPath, serializer.Serialize(config), new UTF8Encoding(withBom, true));
+        WriteAtomically(markerPath, home, StrictUtf8);
+    }
+
+    private static void WriteAtomically(string path, string value, Encoding encoding)
+    {
+        string pending = path + ".pending";
+        for (int i = 1; File.Exists(pending); i++)
+        {
+            pending = path + ".pending-" + i;
+        }
+        bool created = false;
+        try
+        {
+            using (var file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                using (var writer = new StreamWriter(file, encoding))
+                {
+                    writer.Write(value);
+                    writer.Flush();
+                    file.Flush(true);
+                }
+            }
+            if (File.Exists(path))
+                File.Replace(pending, path, null);
+            else
+                File.Move(pending, path);
+            created = false;
+        }
+        finally
+        {
+            if (created) File.Delete(pending);
+        }
     }
 
     private static bool NeedsPortableConfigRefresh(string configPath, string markerPath, string home, string pandocPath, string cacheDir)
@@ -150,7 +182,7 @@ internal static class MdPastePortableLauncher
         try
         {
             var serializer = new JavaScriptSerializer();
-            object parsed = serializer.DeserializeObject(File.ReadAllText(configPath, Encoding.UTF8));
+            object parsed = serializer.DeserializeObject(File.ReadAllText(configPath, StrictUtf8));
             var config = parsed as Dictionary<string, object>;
             if (config == null)
             {

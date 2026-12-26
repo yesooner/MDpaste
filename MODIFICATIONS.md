@@ -159,6 +159,21 @@ It updates the embedded Python archive in `MdPaste.exe` to:
 - keep normal body formula conversion enabled;
 - point the tray menu's About item to `https://github.com/yesooner/MDpaste`.
 
+### `tools\tray_lifecycle.py` (local patch)
+
+Keep this file beside `patch_release_exe.py` when applying the patch. It is embedded in the EXE; users do not need a separate Python process.
+
+The Windows tray uses a persistent, executable-path-specific icon identity in `portable-data\Local\PasteMD\tray-icon.txt`. Display changes update the existing icon, and taskbar recreation can restore a missing one. Shutdown removes the icon before releasing the single-instance lock. A forced termination bypasses cleanup, so the next launch also removes a stale registration for the same identity. This does not reset Explorer or touch other applications' icons.
+
+### Local reliability fixes (not a new release)
+
+- `pastemd/utils/markdown_regions.py` shares code boundaries between HTML conversion, TeX repair and layout. It preserves CodeMirror rows, code examples and internal whitespace, and fixes leading blank lines across languages and fence styles.
+- `pastemd/utils/clipboard_guard.py` restricts CF_HTML to the selected fragment and guards temporary writes, paste and restoration against newer clipboard contents. Plain-text logs no longer contain a clipboard preview. Existing logs are not modified.
+- `tools/runtime_repairs.py` supplies the Windows input layout, configuration safeguards and Office workflow replacements. Failed WPS insertion no longer tries to terminate other processes. PowerPoint and OneNote restore TeX before MathML conversion.
+- Both portable startup paths protect invalid configuration data. The executable patcher now stages its output, checks the target again and retains a backup before replacing it.
+
+Keep both Python helpers under `pastemd/utils/`, and `runtime_repairs.py` and `tray_lifecycle.py` next to the patcher. Use a matching Python 3.13 interpreter for this executable. Run `-m unittest discover -s tests` before patching and repeat with `MDPASTE_TEST_EMBEDDED_ONLY=1` afterwards. The latter mode loads patched conversion and Windows code from the EXE. Clipboard and keystroke tests use test doubles; the document tests use bundled Pandoc and in-memory output, not user documents.
+
 ## Documentation and Compliance Files
 
 These files were added or rewritten for redistribution:

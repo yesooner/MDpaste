@@ -20,7 +20,7 @@ git config --global user.email "you@example.com"
 Then commit the maintained source, launcher, packaging, and documentation files:
 
 ```powershell
-git add .gitattributes .gitignore LICENSE NOTICE.md SOURCE.md MDPASTE.cmd MdPaste-portable.cmd portable-config.ps1 switch-startup.cmd README.md i18n RELEASE_NOTES.md MODIFICATIONS.md UPSTREAM_COMPARISON.md build-release.ps1 GITHUB_UPLOAD_STEPS.md tools tests
+git add .gitattributes .gitignore LICENSE NOTICE.md SOURCE.md MDPASTE.cmd MdPaste-portable.cmd portable-config.ps1 switch-startup.cmd README.md i18n RELEASE_NOTES.md MODIFICATIONS.md UPSTREAM_COMPARISON.md build-release.ps1 GITHUB_UPLOAD_STEPS.md tools tests pastemd/utils/markdown_regions.py pastemd/utils/clipboard_guard.py
 git commit -m "fix: 更新便携启动和复制清理"
 ```
 

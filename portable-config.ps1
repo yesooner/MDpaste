@@ -30,8 +30,18 @@ function Set-JsonProperty {
 
 $configPath = Join-Path $configDir "config.json"
 $markerPath = Join-Path $configDir ".portable-home"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false, $true)
+$configEncoding = $utf8NoBom
 if (Test-Path -LiteralPath $configPath) {
-  $config = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
+  $existing = $utf8NoBom.GetString([System.IO.File]::ReadAllBytes($configPath))
+  if ($existing.Length -gt 0 -and $existing[0] -eq [char]0xFEFF) {
+    $configEncoding = New-Object System.Text.UTF8Encoding($true, $true)
+    $existing = $existing.Substring(1)
+  }
+  if (-not $existing.TrimStart().StartsWith('{')) {
+    throw "Invalid config.json. The original file was left unchanged."
+  }
+  $config = ConvertFrom-Json -InputObject $existing
 } else {
   $config = [pscustomobject]@{}
 }
@@ -66,9 +76,29 @@ if (-not $config.PSObject.Properties["convert_standard_latex_delimiters"]) {
   Set-JsonProperty $config "convert_standard_latex_delimiters" $true
 }
 
-$json = $config | ConvertTo-Json -Depth 20
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($configPath, $json, $utf8NoBom)
+$json = $config | ConvertTo-Json -Depth 100
+$pending = "$configPath.pending"
+for ($i = 1; Test-Path -LiteralPath $pending; $i++) {
+  $pending = "$configPath.pending-$i"
+}
+$stream = [System.IO.File]::Open($pending, 'CreateNew', 'Write', 'None')
+try {
+  try {
+    $bytes = $configEncoding.GetPreamble() + $configEncoding.GetBytes($json)
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush($true)
+  } finally {
+    $stream.Dispose()
+  }
+  if ([System.IO.File]::Exists($configPath)) {
+    [System.IO.File]::Replace($pending, $configPath, [NullString]::Value)
+  } else {
+    [System.IO.File]::Move($pending, $configPath)
+  }
+  $pending = $null
+} finally {
+  if ($pending) { [System.IO.File]::Delete($pending) }
+}
 [System.IO.File]::WriteAllText($markerPath, $homePath, $utf8NoBom)
 
 Write-Host "[OK] PasteMD portable config updated for: $homePath"

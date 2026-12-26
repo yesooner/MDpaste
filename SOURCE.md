@@ -24,6 +24,10 @@ Packaging source in this repository:
 - `switch-startup.cmd`
 - `build-release.ps1`
 - `tools/patch_release_exe.py`
+- `tools/runtime_repairs.py`
+- `tools/tray_lifecycle.py`
+- `pastemd/utils/markdown_regions.py`
+- `pastemd/utils/clipboard_guard.py`
 - `tools/MdPastePortableLauncher.cs`
 - `tools/build_portable_launcher.ps1`
 

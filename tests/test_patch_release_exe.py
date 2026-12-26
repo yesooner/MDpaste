@@ -4,6 +4,7 @@ import marshal
 import tempfile
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 
@@ -44,18 +45,18 @@ def load_convert_latex_delimiters():
 
 
 def load_should_prefer_clipboard_text(*, semantic_math=False):
-    class FakeSoup:
-        pass
-
     namespace = {
         "is_markdown": lambda text: True,
         "has_latex_math": lambda text: False,
         "has_parenthesized_math": lambda text: False,
-        "_parse_html": lambda html: FakeSoup(),
-        "_has_semantic_math_nodes": lambda soup: semantic_math,
+        "_parse_html": lambda html: BeautifulSoup(html, "html.parser"),
+        "re": re,
         "is_fragmented_math_text": lambda text: False,
         "log": lambda message: None,
     }
+    exec(patcher.PATCHED_SEMANTIC_MATH_SOURCE, namespace)
+    if semantic_math:
+        namespace["_has_semantic_math_nodes"] = lambda soup: True
     exec(PATCHED_SHOULD_PREFER_CLIPBOARD_TEXT_SOURCE, namespace)
     return namespace["should_prefer_clipboard_text"]
 
@@ -168,6 +169,12 @@ class FenceInfoCleanupTests(unittest.TestCase):
 
 
 class ClipboardPreferenceTests(unittest.TestCase):
+    def test_chatgpt_data_math_source_prefers_html(self):
+        prefer_text = load_should_prefer_clipboard_text()
+        markup = '<span data-math-source="x_1" data-math-display="false">\\(x_1\\)</span>'
+
+        self.assertFalse(prefer_text(markup, r"正文 \(x_1\)"))
+
     def test_semantic_math_html_wins_even_when_plaintext_is_not_fragmented(self):
         prefer_text = load_should_prefer_clipboard_text(semantic_math=True)
         damaged_plaintext = r"""[
@@ -562,28 +569,31 @@ class PyzWriterTests(unittest.TestCase):
             self.assertEqual(data[:4], PYZ_MAGIC)
             self.assertEqual(py_magic, b"\xf3\r\r\n")
             self.assertEqual(written_toc[0][0], "sample")
+            _, start, size = written_toc[0][1]
+            self.assertEqual(data[start:start+size], compressed)
+
+    def test_malformed_toc_cannot_loop_forever(self):
+        with self.assertRaisesRegex(RuntimeError, "entry length"):
+            patcher.parse_carchive_toc(bytes(64), 0, 0, 64)
 
 
-class PandocFenceInfoPatternTests(unittest.TestCase):
+class PandocFenceCleanupTests(unittest.TestCase):
+    def cleanup(self, markdown):
+        from pastemd.utils.markdown_regions import clean_pandoc_markdown
+
+        return load_convert_latex_delimiters()(clean_pandoc_markdown(markdown))
+
     def test_cleanup_does_not_consume_first_python_code_line(self):
         markdown = "```python\nDEAP\n```\n"
 
-        result = re.sub(
-            patcher.PANDOC_FENCE_INFO_PATTERN_NEW,
-            r"\1",
-            markdown,
-        )
+        result = self.cleanup(markdown)
 
         self.assertEqual(result, markdown)
 
     def test_cleanup_keeps_code_after_same_line_fence_attributes(self):
         markdown = '```python id="c2m9kk"\nfrom pymoo import NSGA2\n```\n'
 
-        result = re.sub(
-            patcher.PANDOC_FENCE_INFO_PATTERN_NEW,
-            r"\1",
-            markdown,
-        )
+        result = self.cleanup(markdown)
 
         self.assertEqual(
             result,
@@ -628,6 +638,26 @@ class RunningExeGuardTests(unittest.TestCase):
 
 
 class ExeBackupTests(unittest.TestCase):
+    def test_concurrent_update_wins_over_stale_patch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(patcher, "ensure_exe_not_running"):
+            exe = Path(tmp) / "MdPaste.exe"
+            exe.write_bytes(b"newer")
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                patcher.install_patched_exe(exe, b"old", b"patched")
+            self.assertEqual(exe.read_bytes(), b"newer")
+            self.assertEqual(list(exe.parent.iterdir()), [exe])
+
+    def test_install_failure_preserves_executable_and_backup(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(patcher, "ensure_exe_not_running"):
+            exe = Path(tmp) / "MdPaste.exe"
+            exe.write_bytes(b"working executable")
+            with patch.object(patcher.os, "replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+                patcher.install_patched_exe(exe, exe.read_bytes(), b"new executable")
+            self.assertEqual(exe.read_bytes(), b"working executable")
+            self.assertFalse(list(exe.parent.glob("*.tmp")))
+            backup = next(exe.parent.glob("MdPaste.exe.before-patch-*"))
+            self.assertEqual(backup.read_bytes(), exe.read_bytes())
+
     def test_create_exe_backups_preserves_original_and_creates_timestamped_copy(self):
         create_backups = getattr(patcher, "create_exe_backups", None)
         self.assertIsNotNone(create_backups, "patch script must create per-run backups")

@@ -25,8 +25,6 @@ UPDATE_API_NEW = "https://api.github.com/repos/yesooner/MDpaste/releases/latest"
 ABOUT_URL_OLD = "http://pastemd.richqaq.cn"
 ABOUT_URL_MAC_OLD = "https://pastemd.richqaq.cn/macos"
 ABOUT_URL_NEW = "https://github.com/yesooner/MDpaste"
-PANDOC_FENCE_INFO_PATTERN_OLD = r"(```\s*\w+)\s+[^\n]+"
-PANDOC_FENCE_INFO_PATTERN_NEW = r"(```[ \t]*\w+)[ \t]+[^\n]+"
 
 PATCHED_CONVERT_LATEX_SOURCE = r'''
 def convert_latex_delimiters(
@@ -38,88 +36,9 @@ def convert_latex_delimiters(
     Preprocess LaTeX delimiters while keeping code blocks and inline code literal.
     """
 
-    def split_code_regions(src: str):
-        n = len(src)
-        i = 0
-        while i < n:
-            line_start = i
-            line_end = src.find("\n", i)
-            if line_end == -1:
-                line_end = n
-                next_line = n
-            else:
-                next_line = line_end + 1
-            line = src[line_start:line_end]
-            stripped = line.lstrip(" \t")
-            indent_len = len(line) - len(stripped)
-
-            if indent_len <= 3 and (stripped.startswith("```") or stripped.startswith("~~~")):
-                marker = stripped[0]
-                fence_len = 0
-                while fence_len < len(stripped) and stripped[fence_len] == marker:
-                    fence_len += 1
-                if fence_len >= 3:
-                    j = next_line
-                    while j < n:
-                        end = src.find("\n", j)
-                        if end == -1:
-                            end = n
-                            after = n
-                        else:
-                            after = end + 1
-                        candidate = src[j:end].lstrip(" \t")
-                        if candidate.startswith(marker * fence_len):
-                            k = 0
-                            while k < len(candidate) and candidate[k] == marker:
-                                k += 1
-                            if k >= fence_len and candidate[k:].strip() == "":
-                                yield True, src[line_start:after]
-                                i = after
-                                break
-                        j = after
-                    else:
-                        yield True, src[line_start:n]
-                        i = n
-                    continue
-
-            if line.startswith("    ") or line.startswith("\t"):
-                j = next_line
-                while j < n:
-                    end = src.find("\n", j)
-                    if end == -1:
-                        end = n
-                        after = n
-                    else:
-                        after = end + 1
-                    candidate = src[j:end]
-                    if not (candidate.startswith("    ") or candidate.startswith("\t")):
-                        break
-                    j = after
-                yield True, src[line_start:j]
-                i = j
-                continue
-
-            start = i
-            while i < n:
-                if src[i] == "`":
-                    run_end = i + 1
-                    while run_end < n and src[run_end] == "`":
-                        run_end += 1
-                    fence = src[i:run_end]
-                    close = src.find(fence, run_end)
-                    if close != -1 and "\n" not in src[i : close + len(fence)]:
-                        if start < i:
-                            yield False, src[start:i]
-                        yield True, src[i : close + len(fence)]
-                        i = close + len(fence)
-                        start = i
-                        continue
-                if src[i] == "\n":
-                    i += 1
-                    break
-                i += 1
-            if start < i:
-                yield False, src[start:i]
+    from pastemd.utils.markdown_regions import blocks, inline_regions, normalize_fenced_code_region, protect_literal_dollars
+    from pastemd.utils.markdown_regions import inline_table_displays, separate_display_formulas
+    from pastemd.utils.markdown_regions import repair_display_artifacts
 
     def wrap_bare_latex_display_blocks(src: str) -> str:
         """Recover multiline TeX blocks whose display delimiters were lost."""
@@ -233,6 +152,8 @@ def convert_latex_delimiters(
 
     def wrap_bare_latex_inline_math(src: str) -> str:
         """Wrap short parenthesized TeX expressions that lost `$` delimiters."""
+        if "\\" not in src or "(" not in src:
+            return src
         result = []
         n = len(src)
         i = 0
@@ -245,21 +166,17 @@ def convert_latex_delimiters(
             "boldsymbol", "hat", "bar", "sum", "prod", "int",
         }
 
-        def find_closing_paren(start: int):
-            depth = 0
-            j = start
-            while j < n:
-                char = src[j]
-                if char == "\n":
-                    return None
-                if char == "(":
-                    depth += 1
-                elif char == ")":
-                    depth -= 1
-                    if depth == 0:
-                        return j
-                j += 1
-            return None
+        # Build matching pairs once. Pasted logs often contain many unmatched
+        # parentheses; scanning the remaining line for each one is quadratic.
+        stack = []
+        pairs = {}
+        for pos, char in enumerate(src):
+            if char == "\n":
+                stack.clear()
+            elif char == "(":
+                stack.append(pos)
+            elif char == ")" and stack:
+                pairs[stack.pop()] = pos
 
         def looks_like_inline_math(candidate: str) -> bool:
             if re.search(r"[\u3400-\u9fff]", candidate):
@@ -302,7 +219,7 @@ def convert_latex_delimiters(
                 i = end + 1
                 continue
             if src[i] == "(":
-                end = find_closing_paren(i)
+                end = pairs.get(i)
                 if end is not None:
                     end = extend_math_suffix(end)
                     candidate = src[i : end + 1]
@@ -410,6 +327,8 @@ def convert_latex_delimiters(
 
     def protect_math_pipes_in_markdown_tables(src: str) -> str:
         """Keep TeX vertical bars from becoming GFM table separators."""
+        if "|" not in src or "$" not in src:
+            return src
         inline_math = re.compile(r"(?<!\\)\$([^$\n]+)(?<!\\)\$")
 
         def protect_formula(match):
@@ -417,11 +336,20 @@ def convert_latex_delimiters(
             return "$" + body + "$"
 
         result = []
-        for line in src.split("\n"):
-            if line.lstrip(" \t").startswith("|"):
-                line = inline_math.sub(protect_formula, line)
-            result.append(line)
-        return "\n".join(result)
+        for kind, part in blocks(src):
+            if kind != "prose":
+                result.append(part)
+                continue
+            for line in part.splitlines(True):
+                if line.lstrip(" \t").startswith("|") and "$" in line:
+                    for literal, span in inline_regions(line):
+                        if not literal:
+                            span, restore = protect_literal_dollars(span)
+                            span = restore(inline_math.sub(protect_formula, span))
+                        result.append(span)
+                else:
+                    result.append(line)
+        return "".join(result)
 
     def promote_standalone_complex_inline_math(src: str) -> str:
         """Restore display layout when HTML conversion emits math-only `$...$`."""
@@ -469,10 +397,38 @@ def convert_latex_delimiters(
                         leading = line[: len(line) - len(line.lstrip(" \t"))]
                         line = leading + r"\," + stripped[1:].lstrip()
                 normalized_lines.append(line)
-            parts[index] = "\n".join(normalized_lines)
+            parts[index] = repair_display_artifacts("\n".join(normalized_lines))
         return "$$".join(parts)
 
+    def strip_upload_source_labels(segment: str) -> str:
+        """Remove opaque ChatGPT upload labels outside literal/link/math content."""
+        if "user-" not in segment:
+            return segment
+        label = r"(?<![\w/.-])user-[A-Za-z0-9_-]{12,}/[A-Za-z0-9_./%+~=-]+(?:…)?(?![\w/])"
+        protected = re.compile(
+            r"\$\$[\s\S]*?\$\$|(?<!\\)\$[^$\n]+\$"
+            r"|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]"
+            r"|!?\[[^\]\n]*\]\([^\n)]*\)"
+            r"|<https?://[^>]+>|(?:https?://|sandbox:/)[^\s<>]+"
+        )
+        result = []
+        cursor = 0
+        for match in protected.finditer(segment):
+            result.append(re.sub(r"[ \t]*" + label, "", segment[cursor:match.start()]))
+            result.append(match.group(0))
+            cursor = match.end()
+        result.append(re.sub(r"[ \t]*" + label, "", segment[cursor:]))
+        return "".join(result)
+
     def process_segment(segment: str) -> str:
+        segment = strip_upload_source_labels(segment)
+        # A split integral can have duplicate opening markers, while the
+        # escaped thin space and differential end up outside the inner block.
+        segment = re.sub(
+            r"(?m)^\$\$[ \t]*\n\$\$[ \t]*\n([^$]*?\\int\b[^$]*)\n\$\$[ \t]*\n"
+            r"[ \t]*(\\?,[ \t]*d(?:[a-zA-Z]|\\[a-zA-Z]+))[ \t]*\n\$\$(?=\n|$)",
+            lambda m: "$$\n" + m[1] + "\n" + m[2] + "\n$$", segment,
+        )
         # Collapse only a complete duplicated wrapper, leaving the boundary
         # between two ordinary adjacent display formulas intact.
         segment = re.sub(
@@ -487,153 +443,58 @@ def convert_latex_delimiters(
         if convert_standard_delimiters:
             segment = _convert_standard_latex_delimiters(segment)
 
+        segment = separate_display_formulas(segment)
+        if fix_single_dollar_block:
+            segment = _fix_single_dollar_blocks(segment)
+
+        segment, restore_dollars = protect_literal_dollars(segment)
         segment = wrap_bare_latex_display_blocks(segment)
         segment = wrap_bare_latex_inline_math(segment)
 
-        if fix_single_dollar_block:
-            segment = _fix_inline_math_spaces(segment)
-            segment = _fix_single_dollar_blocks(segment)
-
         segment = _normalize_inline_math_segments(segment)
         segment = repair_invalid_fraction_commands(segment)
-        segment = protect_math_pipes_in_markdown_tables(segment)
         segment = promote_standalone_complex_inline_math(segment)
         segment = _normalize_display_math_blocks(segment)
-        return normalize_display_math_artifacts(segment)
+        return restore_dollars(normalize_display_math_artifacts(segment))
 
-    def normalize_fenced_code_region(part: str) -> str:
-        line_end = part.find("\n")
-        if line_end == -1:
-            line_end = len(part)
-        first_line = part[:line_end]
-        leading = len(first_line) - len(first_line.lstrip(" \t"))
-        if leading > 3:
-            return part
-
-        stripped = first_line[leading:]
-        if not (stripped.startswith("```") or stripped.startswith("~~~")):
-            return part
-
-        marker = stripped[0]
-        fence_len = 0
-        while fence_len < len(stripped) and stripped[fence_len] == marker:
-            fence_len += 1
-        if fence_len < 3:
-            return part
-
-        def clean_fence_info_line(line: str) -> str:
-            prefix = line[:leading] + marker * fence_len
-            info_text = line[leading + fence_len :].strip(" \t")
-            info_text = re.sub(
-                r"(?i)(?:^|\s)id\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s}]+)",
-                " ",
-                info_text,
-            )
-            info_text = re.sub(r"(?i)(?:^|\s)id(?=\s|$)", " ", info_text)
-            info_text = re.sub(r"(?:^|\s)#[^\s{}]+", " ", info_text)
-            language_from_attrs = None
-            non_language_classes = {".numberlines"}
-
-            def promote_top_level_language_class(match):
-                nonlocal language_from_attrs
-                attr = match.group(1)
-                if attr.lower() in non_language_classes:
-                    return match.group(0)
-                if language_from_attrs is None:
-                    language_from_attrs = attr[1:]
-                    return " "
-                return match.group(0)
-
-            info_text = re.sub(r"(?<!\S)(\.[A-Za-z][\w-]*)(?!\S)", promote_top_level_language_class, info_text)
-
-            def clean_attribute_list(match):
-                nonlocal language_from_attrs
-                attr_text = re.sub(
-                    r"(?i)(?:^|\s)id\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s}]+)",
-                    " ",
-                    match.group(1),
-                )
-                attrs = attr_text.split()
-                kept = []
-                for attr in attrs:
-                    attr_lower = attr.lower()
-                    if attr.startswith("#") or attr_lower == "id" or attr_lower.startswith("id="):
-                        continue
-                    if (
-                        language_from_attrs is None
-                        and attr.startswith(".")
-                        and attr_lower not in non_language_classes
-                    ):
-                        language_from_attrs = attr[1:]
-                        continue
-                    kept.append(attr)
-                return " {" + " ".join(kept) + "}" if kept else ""
-
-            info_text = re.sub(r"\{([^{}]*)\}", clean_attribute_list, info_text)
-            info_text = " ".join(info_text.split())
-            if language_from_attrs and not info_text:
-                info_text = language_from_attrs
-            elif language_from_attrs and info_text.startswith("{"):
-                info_text = language_from_attrs + " " + info_text
-            return prefix + info_text
-
-        lines = part.splitlines(True)
-        if lines:
-            newline = "\n" if lines[0].endswith("\n") else ""
-            lines[0] = clean_fence_info_line(lines[0].rstrip("\n")) + newline
-            first_line = lines[0].rstrip("\n")
-            stripped = first_line[leading:]
-        while len(lines) >= 3 and lines[1].strip() == "":
-            lines.pop(1)
-        while len(lines) >= 3 and lines[-2].strip() == "":
-            lines.pop(-2)
-        if lines:
-            part = "".join(lines)
-
-        info = stripped[fence_len:].strip(" \t").lower()
-        if info not in ("text", "txt", "plain", "plaintext", "文字"):
-            return part
-
-        lines = part.splitlines(True)
-        if len(lines) < 3:
-            return part
-
-        content = lines[1:-1]
-        nonblank = [line for line in content if line.strip()]
-        if not nonblank or not all(line.startswith(" ") for line in nonblank):
-            return part
-        if any(line.startswith("  ") or line.startswith("\t") for line in nonblank):
-            return part
-
-        normalized = [lines[0]]
-        for line in content:
-            normalized.append(line[1:] if line.startswith(" ") else line)
-        normalized.append(lines[-1])
-        return "".join(normalized)
-
+    crlf = "\r\n" in text
+    source = text.replace("\r\n", "\n") if crlf else text
+    source = inline_table_displays(source, convert_standard_delimiters)
     parts = []
-    plain_parts = []
-    for is_code, part in split_code_regions(text):
-        if is_code:
-            if plain_parts:
-                parts.append(process_segment("".join(plain_parts)))
-                plain_parts = []
+    for kind, part in blocks(source):
+        if kind == "fence":
             parts.append(normalize_fenced_code_region(part))
+        elif kind == "indent":
+            parts.append(part)
         else:
-            plain_parts.append(part)
-    if plain_parts:
-        parts.append(process_segment("".join(plain_parts)))
+            parts.extend(span if literal else process_segment(span)
+                         for literal, span in inline_regions(part))
     result = "".join(parts)
-    return result.replace("\n```\n\n```\n", "\n```\n```\n").replace("\n~~~\n\n~~~\n", "\n~~~\n~~~\n")
+    result = protect_math_pipes_in_markdown_tables(result)
+    return result.replace("\n", "\r\n") if crlf else result
 '''
 
 PATCHED_PROTECT_BRACKETS_SOURCE = r'''
 def protect_brackets(html: str, **options) -> str:
     """Preserve original TeX annotations before Pandoc reads rendered math."""
+    import re
+
     soup = BeautifulSoup(html, "html.parser")
+    if "cm-content" in html:
+        from pastemd.utils.markdown_regions import normalize_code_editors
+        normalize_code_editors(soup)
+    if soup.find("pre"):
+        from pastemd.utils.markdown_regions import prepare_code_blocks
+        prepare_code_blocks(soup)
     _opaque = options.get("_opaque", False)
     _remove_col_tags(soup)
-    _protect_task_list_brackets(soup)
+
+    def unwrap_tex(tex, display):
+        for left, right, block in (("$$", "$$", True), (r"\[", r"\]", True),
+                                    (r"\(", r"\)", False), ("$", "$", False)):
+            if len(tex) > len(left) + len(right) and tex.startswith(left) and tex.endswith(right):
+                return tex[len(left):-len(right)].strip(), display or block
+        return tex, display
 
     def source_node(tex, display):
         kind = "D" if display else "I"
@@ -647,6 +508,8 @@ def protect_brackets(html: str, **options) -> str:
         return node
 
     for node in list(soup.find_all(attrs={"data-mdpaste-tex": True})):
+        if node.name in ("pre", "code") or node.find_parent(["pre", "code"]):
+            continue
         encoded = str(node.get("data-mdpaste-tex", ""))
         try:
             if encoded[:1] not in ("D", "I"):
@@ -655,6 +518,28 @@ def protect_brackets(html: str, **options) -> str:
         except (ValueError, UnicodeDecodeError):
             continue
         node.replace_with(source_node(tex, encoded[0] == "D"))
+
+    # ChatGPT's copy button now serializes formula source as data attributes
+    # rather than MathML annotations. Preserve it through the same pipeline.
+    for node in list(soup.find_all(attrs={"data-math-source": True})):
+        if (node.name in ("pre", "code", "script", "style")
+                or node.find_parent(["pre", "code", "script", "style"]) is not None):
+            continue
+        tex = str(node.get("data-math-source", "")).strip()
+        if not tex:
+            continue
+        display = str(node.get("data-math-display", "")).strip().lower() in ("1", "true", "block", "display")
+        for parent in (node, *node.parents):
+            if parent.name in ("p", "li", "td", "th", "body", "html"):
+                break
+            classes = set(parent.get("class", []))
+            if ("katex-display" in classes or {"math", "display"} <= classes
+                    or (parent.name in ("math", "mjx-container")
+                        and str(parent.get("display", "")).lower() in ("block", "true"))):
+                display = True
+                break
+        tex, display = unwrap_tex(tex, display)
+        node.replace_with(source_node(tex, display))
 
     for annotation in list(soup.find_all("annotation")):
         encoding = str(annotation.get("encoding", "")).strip().lower()
@@ -677,16 +562,7 @@ def protect_brackets(html: str, **options) -> str:
             "block",
             "true",
         )
-        if tex.startswith("$$") and tex.endswith("$$") and len(tex) >= 4:
-            tex = tex[2:-2].strip()
-            display = True
-        elif tex.startswith(r"\[") and tex.endswith(r"\]"):
-            tex = tex[2:-2].strip()
-            display = True
-        elif tex.startswith("$") and tex.endswith("$") and len(tex) >= 2:
-            tex = tex[1:-1].strip()
-        elif tex.startswith(r"\(") and tex.endswith(r"\)"):
-            tex = tex[2:-2].strip()
+        tex, display = unwrap_tex(tex, display)
 
         container = math
         node = math.parent
@@ -722,6 +598,63 @@ def protect_brackets(html: str, **options) -> str:
         # normalization. Hex is reversible UTF-8 encoding, not a checksum.
         container.replace_with(source_node(tex, display))
 
+    # Pandoc escapes literal [references] as \[references\]. With standard
+    # TeX delimiter conversion enabled, those escapes look like display math.
+    # Preserve references as plain text until all math processing has finished.
+    # Protect both ends separately: references can be split across HTML tags.
+    # Exclude actual TeX, e.g. \[...\] and optional arguments of \sqrt[3].
+    literal_or_tex = re.compile(
+        r"\\\[.*?\\\]|\\\(.*?\\\)|\$\$.*?\$\$|(?<!\\)\$[^$\n]+\$"
+        r"|(?P<bracket>(?<!\\)[\[\]])", re.S
+    )
+    bold = r"(?<![\\*])\*\*(?=\S)([^*\n]*?\S)\*\*(?!\*)"
+    upload_label = re.compile(r"(?<![\w/.-])user-[A-Za-z0-9_-]{12,}/[A-Za-z0-9_./%+~=-]+(?:…)?(?![\w/])")
+    for text_node in list(soup.find_all(string=True)):
+        node = text_node.parent
+        protected = False
+        while node is not None and getattr(node, "name", None):
+            if node.name in ("pre", "code", "math", "annotation", "script", "style") or node.has_attr("data-mdpaste-tex"):
+                protected = True
+                break
+            if any(str(value).lower() in ("katex", "katex-html", "katex-mathml", "katex-display") for value in node.get("class", [])):
+                protected = True
+                break
+            node = node.parent
+        if protected:
+            continue
+
+        text = str(text_node)
+        anchor = text_node.find_parent("a")
+        if anchor is None or not anchor.get("href"):
+            text = upload_label.sub("", text)
+        if _opaque and ("[" in text or "]" in text):
+            text = literal_or_tex.sub(
+                lambda m: ("MDPASTELITERAL" + m[0].encode("utf-8").hex() + "ENDMDPASTELITERAL")
+                if m["bracket"] else m[0], text,
+            )
+
+        pieces = []
+        cursor = 0
+        for match in re.finditer(bold, text):
+            before = text[cursor:match.start()]
+            if before:
+                pieces.append(soup.new_string(before))
+            if match.start() and not text[match.start() - 1].isspace():
+                pieces.append(soup.new_string(" "))
+            strong = soup.new_tag("strong")
+            strong.string = match.group(1)
+            pieces.append(strong)
+            if match.end() < len(text) and not text[match.end()].isspace():
+                pieces.append(soup.new_string(" "))
+            cursor = match.end()
+        if pieces:
+            pieces.append(soup.new_string(text[cursor:]))
+            for piece in pieces:
+                text_node.insert_before(piece)
+            text_node.extract()
+        elif text != str(text_node):
+            text_node.replace_with(soup.new_string(text))
+
     return str(soup)
 '''
 
@@ -732,6 +665,15 @@ def process(self, html: str, config: dict) -> str:
     log("Preprocessing HTML content")
     # Extract source before SVG removal, br cleanup, or CSS rewriting.
     soup = BeautifulSoup(protect_brackets(html), "html.parser")
+    # CSS and strike-through cleanup must never rewrite code strings or
+    # original TeX. Keep the exact nodes, including <br> and syntax spans.
+    protected = []
+    for node in list(soup.select("pre, code, [data-mdpaste-tex]")):
+        if node.find_parent(["pre", "code"]) or node.find_parent(attrs={"data-mdpaste-tex": True}):
+            continue
+        slot = soup.new_tag("mdpaste-slot")
+        node.replace_with(slot)
+        protected.append((slot, node))
     clean_html_content(soup, config)
     html_formatting = config.get("html_formatting") or config.get("Html_formatting") or {}
     if not isinstance(html_formatting, dict):
@@ -742,6 +684,8 @@ def process(self, html: str, config: dict) -> str:
         convert_css_font_to_semantic(soup)
     if html_formatting.get("bold_first_row_to_header", False):
         promote_bold_first_row_to_header(soup)
+    for slot, node in protected:
+        slot.replace_with(node)
     html_output = str(soup)
     if "<!DOCTYPE" not in html_output.upper():
         html_output = "<!DOCTYPE html>\n<meta charset='utf-8'>\n" + html_output
@@ -751,6 +695,7 @@ def process(self, html: str, config: dict) -> str:
 PATCHED_MARKDOWN_PROCESS_SOURCE = r'''
 def process(self, markdown: str, config: dict) -> str:
     import re
+    from pastemd.utils.markdown_regions import blocks, inline_regions, normalize_layout
 
     log("Preprocessing Markdown content")
     if config.get("latex_support", True):
@@ -759,29 +704,50 @@ def process(self, markdown: str, config: dict) -> str:
             fix_single_dollar_block=config.get("fix_single_dollar_block", True),
             convert_standard_delimiters=config.get("convert_standard_latex_delimiters", False),
         )
+    else:
+        from pastemd.utils.markdown_regions import normalize_fenced_code_region
+        markdown = "".join(
+            normalize_fenced_code_region(part) if kind == "fence" else part
+            for kind, part in blocks(markdown)
+        )
     if config.get("normalize_markdown", True):
-        markdown = normalize_markdown(markdown)
+        markdown = normalize_layout(markdown, normalize_markdown)
+
+    if "MDPASTE" not in markdown:
+        return markdown
 
     pattern = re.compile(r"MDPASTETEX([DI])([0-9a-f]+)ENDMDPASTETEX")
-    def restore(match):
+    def restore(match, in_table):
         try:
             tex = bytes.fromhex(match.group(2)).decode("utf-8")
         except (ValueError, UnicodeDecodeError):
             return match.group(0)
         # A table cell cannot contain multiline Markdown or raw pipe separators.
-        start = markdown.rfind("\n", 0, match.start()) + 1
-        end = markdown.find("\n", match.end())
-        if end == -1:
-            end = len(markdown)
-        in_table = markdown[start:end].lstrip(" \t").startswith("|")
         if in_table:
             tex = re.sub(r"(?<!\\)\|", r"\\vert{}", tex)
             tex = re.sub(r"[\r\n]+", " ", tex)
         if match.group(1) == "D" and not in_table:
             return "$$\n" + tex + "\n$$"
-        return "$" + tex + "$"
+        gap = " " if match.string.startswith("MDPASTETEXI", match.end()) else ""
+        return "$" + tex + "$" + gap
 
-    return pattern.sub(restore, markdown)
+    def restore_literal(match):
+        try:
+            return bytes.fromhex(match.group(1)).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return match.group(0)
+    def restore_line(line):
+        in_table = line.lstrip(" \t").startswith("|")
+        def restore_prose(part):
+            part = pattern.sub(lambda m: restore(m, in_table), part)
+            return re.sub(r"MDPASTELITERAL([0-9a-f]+)ENDMDPASTELITERAL", restore_literal, part)
+        return "".join(span if literal else restore_prose(span)
+                       for literal, span in inline_regions(line))
+
+    return "".join(
+        part if kind != "prose" else "".join(restore_line(line) for line in part.splitlines(True))
+        for kind, part in blocks(markdown)
+    )
 '''
 
 PATCHED_MATRIX_BREAKS_SOURCE = r'''
@@ -791,11 +757,55 @@ def _normalize_matrix_environment_breaks(text: str) -> str:
 '''
 
 PATCHED_PANDOC_MARKDOWN_SOURCE = r'''
-def convert_html_to_markdown_text(self, html_text: str) -> str:
+def convert_html_to_markdown_text(self, html_text: str, *, custom_filters=None) -> str:
     # Opaque tokens are restricted to the Markdown workflow, whose final
     # preprocessor restores them. DOCX/RTF/LaTeX conversions receive normal TeX.
     html_text = protect_brackets(html_text, _opaque=True)
-    return self._convert_html_to_md(html_text)
+    return self._convert_html_to_md(html_text, custom_filters)
+'''
+
+PATCHED_PANDOC_READER_SOURCE = r'''
+def _convert_html_to_md(self, html_text, custom_filters):
+    from pastemd.utils.markdown_regions import clean_pandoc_markdown, escape_code_math
+
+    # Keep the existing reader, writer and Lua filter contract. Only prose
+    # should be rewritten after Pandoc; example code may contain literal math.
+    html_text = protect_brackets(html_text)
+    html_text, restore_code = escape_code_math(html_text)
+    cmd = [
+        self.pandoc_path, "-f",
+        "html+tex_math_dollars+raw_tex+tex_math_double_backslash+tex_math_single_backslash",
+        "-t", "gfm-raw_html+tex_math_dollars", "-o", "-", "--wrap", "none",
+        *self._build_filter_args(custom_filters),
+    ]
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        result = subprocess.run(
+            cmd, input=html_text.encode("utf-8"), capture_output=True, timeout=60, **options
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PandocError("HTML to Markdown conversion timed out") from exc
+    if result.returncode:
+        log(f"Pandoc HTML to Markdown failed (exit {result.returncode})")
+        raise PandocError(result.stderr.decode("utf-8", "replace") or "Pandoc conversion failed")
+    text = result.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return restore_code(clean_pandoc_markdown(text))
+'''
+
+PATCHED_SEMANTIC_MATH_SOURCE = r'''
+def _has_semantic_math_nodes(soup) -> bool:
+    if soup.find(["math", "annotation", "semantics", "mjx-container"]) is not None:
+        return True
+    if soup.find(class_=re.compile(r"katex|mathjax", re.I)) is not None:
+        return True
+    if soup.find("script", attrs={"type": re.compile(r"math/tex", re.I)}) is not None:
+        return True
+    return any(
+        str(node.get("data-math-source", "")).strip()
+        and node.name not in ("pre", "code", "script", "style")
+        and not node.find_parent(["pre", "code", "script", "style"])
+        for node in soup.find_all(attrs={"data-math-source": True})
+    )
 '''
 
 PATCHED_SHOULD_PREFER_CLIPBOARD_TEXT_SOURCE = r'''
@@ -830,6 +840,53 @@ def should_prefer_clipboard_text(html: str, text: str) -> bool:
         return False
 
     return True
+'''
+
+MARKDOWN_REGIONS_MODULE = "pastemd.utils.markdown_regions"
+CLIPBOARD_GUARD_MODULE = "pastemd.utils.clipboard_guard"
+RUNTIME_REPAIRS = {
+    "pastemd.utils.win32.clipboard": (
+        "preserve_clipboard", "set_clipboard_text", "set_clipboard_rich_text", "_copy_files_simple",
+        "_extract_html_fragment", "_extract_html_fragment_bytes",
+    ),
+    "pastemd.utils.win32.keystroke": ("_INPUT_UNION", "simulate_paste"),
+    "pastemd.service.paste.text": ("PlainTextPastePlacer.place",),
+    "pastemd.app.workflows.extensible.md_workflow": ("MdWorkflow.execute",),
+    "pastemd.config.loader": ("ConfigLoader.load", "ConfigLoader.save"),
+    "pastemd.service.document.win32.wps_inserter": ("WPSInserter.insert",),
+    "pastemd.app.workflows.office_omml.office_omml_base": ("OfficeOmmlBaseWorkflow.execute",),
+    "pastemd.utils.omml": ("convert_html_mathml_to_omml",),
+    "pastemd.utils.version_checker": ("VersionChecker.check_update",),
+}
+TRAY_MODULE = "pastemd.presentation.tray.lifecycle"
+PATCHED_TRAY_RUN_SOURCE = '''
+def run(self, app_name):
+    from pastemd.presentation.tray.lifecycle import run_tray
+    run_tray(self, app_name, app_state, log)
+'''
+PATCHED_TRAY_QUIT_SOURCE = '''
+def _on_quit(self, icon, item):
+    from pastemd.presentation.tray.lifecycle import stop_tray
+    stop_tray(app_state, log, wait=False)
+    if app_state.ui_queue is not None:
+        app_state.ui_queue.put(None)
+'''
+PATCHED_TRAY_RELEASE_SOURCE = '''
+def release_lock(self):
+    if not self.mutex_handle:
+        return
+    try:
+        from pastemd.presentation.tray.lifecycle import stop_tray
+        stop_tray(app_state, log, wait=True)
+    except Exception as exc:
+        log(f"Tray: shutdown failed ({exc})")
+    try:
+        self.kernel32.ReleaseMutex(self.mutex_handle)
+        self.kernel32.CloseHandle(self.mutex_handle)
+        self.mutex_handle = None
+        log("Mutex released")
+    except Exception as exc:
+        log(f"Error releasing mutex: {exc}")
 '''
 
 PYZ_MAGIC = b"PYZ\0"
@@ -875,6 +932,9 @@ def replace_code_object(code, target_name, replacement):
         if getattr(const, "co_name", None) == target_name:
             consts.append(replacement)
             changed = True
+        elif getattr(const, "co_qualname", None) == target_name:
+            consts.append(replacement.replace(co_qualname=const.co_qualname))
+            changed = True
         elif hasattr(const, "co_consts"):
             patched, sub_changed = replace_code_object(const, target_name, replacement)
             consts.append(patched)
@@ -890,6 +950,60 @@ def compile_replacement_function(source, name):
     namespace = {}
     exec(compile(source, f"<pastemd patch:{name}>", "exec"), namespace)
     return namespace[name].__code__
+
+
+def find_code(code, qualname):
+    """Reject a missing or ambiguous target before writing the executable."""
+    for name in qualname.split("."):
+        matches = [c for c in code.co_consts if getattr(c, "co_name", None) == name]
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected one code object for {qualname}, found {len(matches)}")
+        code = matches[0]
+    return code
+
+
+def patch_runtime_modules(original_pyz, toc, patched_entries):
+    source = Path(__file__).with_name("runtime_repairs.py")
+    repairs = compile(source.read_bytes(), "tools/runtime_repairs.py", "exec")
+
+    def signature(code):
+        count = code.co_argcount + code.co_kwonlyargcount
+        return (code.co_posonlyargcount, code.co_kwonlyargcount, code.co_varnames[:count],
+                code.co_freevars, code.co_flags & (4 | 8 | 32 | 128))
+
+    for name, targets in RUNTIME_REPAIRS.items():
+        code = patched_entries.get(name)
+        if code is None:
+            code = marshal.loads(extract_pyz_entry(original_pyz, toc[name]))
+        for target in targets:
+            original = find_code(code, target)
+            replacement = find_code(repairs, target)
+            if signature(original) != signature(replacement):
+                raise RuntimeError(f"Incompatible function signature: {name}.{target}")
+            code, changed = replace_code_object(code, target, replacement)
+            if not changed:
+                raise RuntimeError(f"Did not patch {name}.{target}")
+        patched_entries[name] = code
+
+
+def patch_tray_modules(original_pyz, toc, patched_entries):
+    source = Path(__file__).with_name("tray_lifecycle.py")
+    patched_entries[TRAY_MODULE] = compile(
+        source.read_bytes(), TRAY_MODULE.replace(".", "/") + ".py", "exec"
+    )
+    for name, target, body in (
+        ("pastemd.presentation.tray.run", "TrayRunner.run", PATCHED_TRAY_RUN_SOURCE),
+        ("pastemd.presentation.tray.menu", "TrayMenuManager._on_quit", PATCHED_TRAY_QUIT_SOURCE),
+        ("pastemd.core.singleton", "WindowsSingleInstanceChecker.release_lock", PATCHED_TRAY_RELEASE_SOURCE),
+    ):
+        code = patched_entries.get(name)
+        if code is None:
+            code = marshal.loads(extract_pyz_entry(original_pyz, toc[name]))
+        replacement = compile_replacement_function(body, target.rsplit(".", 1)[1])
+        code, found = replace_code_object(code, target, replacement)
+        if not found:
+            raise RuntimeError(f"Did not find {target} in {name}")
+        patched_entries[name] = code
 
 
 def read_pyz(path):
@@ -920,12 +1034,17 @@ def get_running_mdpaste_paths():
         "-NoProfile",
         "-Command",
         (
+            "$ErrorActionPreference = 'Stop'\n"
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
             "Get-CimInstance Win32_Process -Filter \"Name='MdPaste.exe'\" "
             "| ForEach-Object { $_.ExecutablePath }"
         ),
     ]
     try:
-        output = subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL)
+        output = subprocess.check_output(
+            command, encoding="utf-8", stderr=subprocess.DEVNULL,
+            timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
     except Exception as exc:
         raise RuntimeError(f"Could not check running MdPaste.exe processes: {exc}") from exc
     return [line.strip() for line in output.splitlines() if line.strip()]
@@ -965,6 +1084,29 @@ def create_exe_backups(exe, timestamp=None):
     return created
 
 
+def install_patched_exe(exe, original, replacement):
+    """Do not truncate a working app on a failed write or concurrent upgrade."""
+    staging = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=exe.parent, prefix="MdPaste-patch-", suffix=".tmp", delete=False,
+        ) as stream:
+            staging = Path(stream.name)
+            stream.write(replacement)
+            stream.flush()
+            os.fsync(stream.fileno())
+        ensure_exe_not_running(exe)
+        if exe.read_bytes() != original:
+            raise RuntimeError("MdPaste.exe changed while the patch was being prepared")
+        backups = create_exe_backups(exe)
+        os.replace(staging, exe)
+        staging = None
+        return backups
+    finally:
+        if staging is not None:
+            staging.unlink(missing_ok=True)
+
+
 def extract_pyz_entry(data, entry):
     typecode, offset, length = entry
     raw = data[offset : offset + length]
@@ -984,8 +1126,11 @@ def write_pyz(path, py_magic, original_data, toc, patched_code):
             raw_data = marshal.dumps(patched_code[name])
             blob = zlib.compress(raw_data, 6)
         else:
-            raw_data = extract_pyz_entry(original_data, entry)
-            blob = b"" if raw_data is None else zlib.compress(raw_data, 6)
+            # Copy unchanged compressed data verbatim, including namespace
+            # package entries. Most of the archive does not need recompression.
+            blob = original_data[_offset:_offset + _length]
+            if len(blob) != _length:
+                raise RuntimeError(f"Truncated PYZ entry: {name}")
         output.extend(blob)
         new_toc.append((name, (typecode, offset, len(blob))))
 
@@ -1023,6 +1168,10 @@ def parse_carchive_toc(data, start, toc_offset, toc_len):
         entry_len, offset, length, uncompressed, compressed, typecode = struct.unpack(
             CARCHIVE_TOC_ENTRY_FORMAT, header
         )
+        if entry_len <= CARCHIVE_TOC_ENTRY_LEN or pos + entry_len > len(toc_data):
+            raise RuntimeError("Invalid CArchive directory entry length")
+        if offset + length > toc_offset:
+            raise RuntimeError("CArchive entry extends beyond payload")
         name_bytes = toc_data[pos + CARCHIVE_TOC_ENTRY_LEN : pos + entry_len]
         name = name_bytes.split(b"\0", 1)[0].decode("utf-8")
         entries.append(
@@ -1114,11 +1263,11 @@ def main():
 
     ensure_exe_not_running(exe)
 
-    backups = create_exe_backups(exe)
-
     work.mkdir(parents=True, exist_ok=True)
     exe_data = exe.read_bytes()
     start, end, toc_offset, toc_len, _pyvers, pylib = find_carchive_cookie(exe_data)
+    if start < 0 or end != len(exe_data):
+        raise RuntimeError("Unsupported executable layout; original left unchanged")
     c_entries = parse_carchive_toc(exe_data, start, toc_offset, toc_len)
     pyz_entry = next((entry for entry in c_entries if entry["name"] == "PYZ.pyz"), None)
     if pyz_entry is None:
@@ -1163,6 +1312,12 @@ def main():
     )
     if not preference_changed:
         raise RuntimeError("Did not find should_prefer_clipboard_text code object")
+    html_analyzer_code, semantic_changed = replace_code_object(
+        html_analyzer_code, "_has_semantic_math_nodes",
+        compile_replacement_function(PATCHED_SEMANTIC_MATH_SOURCE, "_has_semantic_math_nodes"),
+    )
+    if not semantic_changed:
+        raise RuntimeError("Did not find the semantic math detector")
 
     patched_entries = {
         "pastemd.utils.latex": latex_code,
@@ -1183,6 +1338,9 @@ def main():
     )
     if not protect_brackets_changed:
         raise RuntimeError("Did not find protect_brackets code object")
+    # BeautifulSoup renamed the text-node filter to string. In this formatter
+    # the keyword is only used for find_all(text=True).
+    html_formatter_code, _ = replace_const(html_formatter_code, ("text",), ("string",))
     patched_entries["pastemd.utils.html_formatter"] = html_formatter_code
 
     for module_name, source in (
@@ -1202,16 +1360,13 @@ def main():
     pandoc_code = marshal.loads(
         extract_pyz_entry(original_pyz, toc_dict["pastemd.integrations.pandoc"])
     )
-    pandoc_code, fence_pattern_changed = replace_const(
+    pandoc_code, reader_changed = replace_code_object(
         pandoc_code,
-        PANDOC_FENCE_INFO_PATTERN_OLD,
-        PANDOC_FENCE_INFO_PATTERN_NEW,
+        "_convert_html_to_md",
+        compile_replacement_function(PATCHED_PANDOC_READER_SOURCE, "_convert_html_to_md"),
     )
-    if not (
-        fence_pattern_changed
-        or contains_const(pandoc_code, PANDOC_FENCE_INFO_PATTERN_NEW)
-    ):
-        raise RuntimeError("Did not find the Pandoc fence-info cleanup pattern")
+    if not reader_changed:
+        raise RuntimeError("Did not find the HTML to Markdown reader")
     pandoc_code, wrapper_changed = replace_code_object(
         pandoc_code,
         "convert_html_to_markdown_text",
@@ -1245,6 +1400,15 @@ def main():
     ):
         raise RuntimeError("Did not find the About page URL constants")
     patched_entries["pastemd.presentation.tray.menu"] = tray_menu_code
+    patch_tray_modules(original_pyz, toc_dict, patched_entries)
+    if TRAY_MODULE not in toc_dict:
+        pyz_toc.append((TRAY_MODULE, (0, 0, 0)))
+    patch_runtime_modules(original_pyz, toc_dict, patched_entries)
+    for name in (MARKDOWN_REGIONS_MODULE, CLIPBOARD_GUARD_MODULE):
+        filename = name.replace(".", "/") + ".py"
+        patched_entries[name] = compile((root / filename).read_bytes(), filename, "exec")
+        if name not in toc_dict:
+            pyz_toc.append((name, (0, 0, 0)))
 
     app_code = marshal.loads(extract_pyz_entry(original_pyz, toc_dict["pastemd"]))
     app_code, version_changed = replace_const(app_code, APP_VERSION_OLD, APP_VERSION_NEW)
@@ -1292,7 +1456,12 @@ def main():
 
         archive_path = tmp_path / "patched.pkg"
         write_carchive(archive_path, writer_entries, pylib)
-        exe.write_bytes(prefix + archive_path.read_bytes())
+        candidate = prefix + archive_path.read_bytes()
+        new_start, _, new_offset, new_size, _, _ = find_carchive_cookie(candidate)
+        new_entries = parse_carchive_toc(candidate, new_start, new_offset, new_size)
+        if [e["name"] for e in new_entries] != [e["name"] for e in c_entries]:
+            raise RuntimeError("Rebuilt executable has an inconsistent entry directory")
+        backups = install_patched_exe(exe, exe_data, candidate)
 
     print(f"patched {exe}")
     for backup in backups:

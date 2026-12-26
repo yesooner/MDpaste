@@ -4,7 +4,9 @@ Set MDPASTE_TEST_EMBEDDED_ONLY=1 to verify the installed patch rather than
 overlaying the current patch sources in memory. No clipboard/vault writes.
 """
 
+import contextlib
 import html
+import io
 import marshal
 import os
 import re
@@ -13,6 +15,8 @@ import sys
 import tempfile
 import types
 import unittest
+import zipfile
+from xml.etree import ElementTree
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,9 +64,16 @@ class MathConversionIntegrationTests(unittest.TestCase):
         html_code = load("pastemd.service.preprocessor.html")
         markdown_code = load("pastemd.service.preprocessor.markdown")
         pandoc_code = load("pastemd.integrations.pandoc")
+        generator_code = load("pastemd.service.document.generator")
+        workflow_code = load("pastemd.app.workflows.extensible.md_workflow")
+        analyzer_code = load("pastemd.utils.html_analyzer")
         update_code = load("pastemd.utils.version_checker")
         app_code = load("pastemd")
         if os.environ.get("MDPASTE_TEST_EMBEDDED_ONLY") != "1":
+            replacements = {}
+            patcher.patch_runtime_modules(archive, modules, replacements)
+            workflow_code = replacements["pastemd.app.workflows.extensible.md_workflow"]
+            update_code = replacements["pastemd.utils.version_checker"]
             def replace(code, source, name):
                 code, changed = patcher.replace_code_object(
                     code, name, patcher.compile_replacement_function(source, name)
@@ -73,6 +84,7 @@ class MathConversionIntegrationTests(unittest.TestCase):
             formatter_code = replace(
                 formatter_code, patcher.PATCHED_PROTECT_BRACKETS_SOURCE, "protect_brackets"
             )
+            formatter_code, _ = patcher.replace_const(formatter_code, ("text",), ("string",))
             latex_code = replace(
                 latex_code, patcher.PATCHED_CONVERT_LATEX_SOURCE, "convert_latex_delimiters"
             )
@@ -81,9 +93,15 @@ class MathConversionIntegrationTests(unittest.TestCase):
             )
             html_code = replace(html_code, patcher.PATCHED_HTML_PROCESS_SOURCE, "process")
             markdown_code = replace(markdown_code, patcher.PATCHED_MARKDOWN_PROCESS_SOURCE, "process")
-            pandoc_code, _ = patcher.replace_const(
-                pandoc_code, patcher.PANDOC_FENCE_INFO_PATTERN_OLD,
-                patcher.PANDOC_FENCE_INFO_PATTERN_NEW,
+            analyzer_code = replace(
+                analyzer_code, patcher.PATCHED_SEMANTIC_MATH_SOURCE, "_has_semantic_math_nodes",
+            )
+            analyzer_code = replace(
+                analyzer_code, patcher.PATCHED_SHOULD_PREFER_CLIPBOARD_TEXT_SOURCE,
+                "should_prefer_clipboard_text",
+            )
+            pandoc_code = replace(
+                pandoc_code, patcher.PATCHED_PANDOC_READER_SOURCE, "_convert_html_to_md",
             )
             pandoc_code = replace(
                 pandoc_code, patcher.PATCHED_PANDOC_MARKDOWN_SOURCE,
@@ -94,6 +112,20 @@ class MathConversionIntegrationTests(unittest.TestCase):
             )
             for old_version in (patcher.APP_VERSION_OLD, patcher.APP_VERSION_CURRENT, "0.1.8"):
                 app_code, _ = patcher.replace_const(app_code, old_version, patcher.APP_VERSION_NEW)
+
+        else:
+            replacements = {}
+            regions = types.ModuleType(patcher.MARKDOWN_REGIONS_MODULE)
+            exec(load(patcher.MARKDOWN_REGIONS_MODULE), regions.__dict__)
+            guard = types.ModuleType(patcher.CLIPBOARD_GUARD_MODULE)
+            exec(load(patcher.CLIPBOARD_GUARD_MODULE), guard.__dict__)
+            cls.enterClassContext(patch.dict(sys.modules, {
+                patcher.MARKDOWN_REGIONS_MODULE: regions,
+                patcher.CLIPBOARD_GUARD_MODULE: guard,
+            }))
+        cls.enterClassContext(patch.dict(sys.modules, {
+            "win32clipboard": types.SimpleNamespace(GetClipboardSequenceNumber=lambda: 1),
+        }))
 
         cls.app_code = app_code
         logging_module = types.ModuleType("pastemd.utils.logging")
@@ -107,6 +139,19 @@ class MathConversionIntegrationTests(unittest.TestCase):
         }):
             exec(update_code, update_namespace)
         cls.version_checker = update_namespace["VersionChecker"]
+
+        clipboard = types.ModuleType("pastemd.utils.clipboard")
+        clipboard.get_clipboard_text = lambda: ""
+        utils = types.ModuleType("pastemd.utils.markdown_utils")
+        exec(load(utils.__name__), utils.__dict__)
+        analyzer = {"__package__": "pastemd.utils"}
+        with patch.dict(sys.modules, {
+            clipboard.__name__: clipboard, utils.__name__: utils,
+            logging_module.__name__: logging_module,
+        }):
+            exec(analyzer_code, analyzer)
+        cls.analyzer = analyzer
+        cls.reader = find_function(workflow_code, "_read_clipboard")
 
         formatter = types.ModuleType("pastemd.utils.html_formatter")
         exec(formatter_code, formatter.__dict__)
@@ -124,21 +169,68 @@ class MathConversionIntegrationTests(unittest.TestCase):
             find_function(markdown_code, "process"),
             dict(latex, normalize_markdown=normalizer["normalize_markdown"], log=lambda message: None),
         ))
-        cls.pandoc_convert = staticmethod(types.FunctionType(
-            find_function(pandoc_code, "_convert_html_to_md"),
-            dict(protect_brackets=formatter.protect_brackets, os=os, subprocess=subprocess,
-                 re=re, log=lambda message: None, PandocError=RuntimeError),
-        ))
-        cls.markdown_convert = staticmethod(types.FunctionType(
-            find_function(pandoc_code, "convert_html_to_markdown_text"),
-            dict(protect_brackets=formatter.protect_brackets),
-        ))
-        cls.pandoc_self = types.SimpleNamespace(
-            pandoc_path=str(cls.pandoc), _build_filter_args=lambda custom_filters: []
+        # Execute the real class definition so positional and keyword-only
+        # defaults are created by the EXE's own MAKE_FUNCTION instructions.
+        paths_module = types.ModuleType("pastemd.config.paths")
+        app_sys = types.SimpleNamespace(_MEIPASS=str(ROOT / "_internal"))
+        paths_module.resource_path = types.FunctionType(
+            find_function(load("pastemd.config.paths"), "resource_path"), dict(os=os, sys=app_sys),
         )
-        cls.pandoc_self._convert_html_to_md = lambda markup: cls.pandoc_convert(
-            cls.pandoc_self, markup, None
+        errors_module = types.ModuleType("pastemd.core.errors")
+        errors_module.PandocError = RuntimeError
+        pandoc_namespace = {
+            "__name__": "pastemd.integrations.pandoc",
+            "__package__": "pastemd.integrations",
+        }
+        with patch.dict(sys.modules, {
+            "pastemd.utils.html_formatter": formatter,
+            "pastemd.utils.logging": logging_module,
+            "pastemd.config.paths": paths_module,
+            "pastemd.core.errors": errors_module,
+        }):
+            exec(pandoc_code, pandoc_namespace)
+        pandoc_class = pandoc_namespace["PandocIntegration"]
+        cls.pandoc_self = pandoc_class(str(cls.pandoc))
+        cls.pandoc_convert = staticmethod(pandoc_class._convert_html_to_md)
+        cls.markdown_convert = staticmethod(pandoc_class.convert_html_to_markdown_text)
+
+        generator_namespace = {}
+        for name in ("_normalize_filters", "_get_pandoc_filters"):
+            generator_namespace[name] = types.FunctionType(
+                find_function(generator_code, name), generator_namespace
+            )
+        cls.generator_convert = staticmethod(types.FunctionType(
+            find_function(generator_code, "convert_html_to_markdown_text"),
+            generator_namespace,
+        ))
+        cls.generator_self = types.SimpleNamespace(
+            _ensure_pandoc_integration=lambda: None,
+            _pandoc_integration=cls.pandoc_self,
         )
+        cls.workflow_execute = staticmethod(types.FunctionType(
+            find_function(workflow_code, "execute"),
+            {"ClipboardError": type("ClipboardError", (Exception,), {}), "t": lambda key: key},
+        ))
+        office_name = "pastemd.app.workflows.office_omml.office_omml_base"
+        office_code = load(office_name)
+        omml_code = load("pastemd.utils.omml")
+        if replacements:
+            office_code = replacements[office_name]
+            omml_code = replacements["pastemd.utils.omml"]
+        cls.office_modules = {name: types.ModuleType(name)
+                              for name in ("mathml2omml.op_dict", "mathml2omml")}
+        omml = {"__package__": "pastemd.utils"}
+        with patch.dict(sys.modules, {**cls.office_modules, logging_module.__name__: logging_module}):
+            for name, mod in cls.office_modules.items():
+                exec(load(name), mod.__dict__)
+            exec(omml_code, omml)
+        cls.convert_omml = staticmethod(omml["convert_html_mathml_to_omml"])
+        cls.office_execute = staticmethod(types.FunctionType(
+            find_function(office_code, "execute"), dict(
+                omml, extract_html_body=formatter.extract_html_body, t=lambda key, **kwargs: key,
+                ClipboardError=type("ClipboardError", (Exception,), {}), PandocError=RuntimeError,
+            ),
+        ))
 
     @staticmethod
     def rendered(tex, display=True):
@@ -152,14 +244,136 @@ class MathConversionIntegrationTests(unittest.TestCase):
             'RENDERED_FALLBACK_MUST_NOT_LEAK</span></span></span>'
         )
 
-    def convert(self, markup):
+    def convert(self, markup, config=None):
+        config = {} if config is None else config
         with patch.dict(sys.modules, {"pastemd.utils.html_formatter": self.formatter}):
-            preprocessed = self.html_process(None, markup, {})
-        markdown = self.markdown_convert(self.pandoc_self, preprocessed)
-        result = self.markdown_process(None, markdown, {})
+            preprocessed = self.html_process(None, markup, config)
+        markdown = self.generator_convert(self.generator_self, preprocessed, config)
+        result = self.markdown_process(None, markdown, config)
         self.assertNotIn("MDPASTETEX", result)
+        self.assertNotIn("MDPASTELITERAL", result)
         self.assertNotIn("RENDERED_FALLBACK_MUST_NOT_LEAK", result)
         return result
+
+    def read_formats(self, markup, plaintext):
+        reader = types.FunctionType(self.reader, dict(
+            self.analyzer, get_clipboard_html=lambda config: markup,
+            get_clipboard_text=lambda: plaintext, is_clipboard_empty=lambda: not plaintext,
+            ClipboardError=RuntimeError,
+        ))
+        return reader(types.SimpleNamespace(config={}, _log=lambda message: None))
+
+    def test_formula_only_selection_uses_original_tex(self):
+        markup = '<span data-math-source="$x_1$">fallback</span>'
+        self.assertEqual(self.read_formats(markup, r"\(x_1\)"), ("html", markup))
+        self.assertEqual(self.convert(markup).strip(), "$x_1$")
+        self.assertEqual(self.read_formats("<span>**标题**</span>", "**标题**")[0], "markdown")
+
+    def test_fences_preserve_first_line_and_internal_blank_lines(self):
+        for opening, closing in (("```", "```"), ("```text", "```"), ("```python", "```"),
+                                 ("~~~~typescript", "~~~~"), ("````c++", "`````")):
+            for nl in ("\n", "\r\n"):
+                with self.subTest(opening=opening, nl=nl):
+                    body = ["DEAP", "", "", '    print("~~hello~~")', r"\[1\] $ x $"]
+                    src = nl.join([opening, "", "  ", *body, "", closing])
+                    result = self.markdown_process(None, src, {})
+                    self.assertEqual(result, nl.join([opening, *body, closing]))
+
+    def test_adjacent_fences_and_inline_examples_are_not_joined(self):
+        first = "```python\nDEAP\n```"
+        second = "```python\nfrom pymoo import NSGA2\n```"
+        self.assertEqual(self.markdown_process(None, first + "\n" + second, {}),
+                         first + "\n\n" + second)
+        example = '``` id="n" test ```'
+        self.assertEqual(self.markdown_process(None, example, {}), example)
+
+    def test_quote_and_list_fences_trim_only_the_edges(self):
+        quote = "> ```python\n>\n> x = 1\n>\n> print(x)\n>\n> ```"
+        self.assertEqual(self.markdown_process(None, quote, {}),
+                         "> ```python\n> x = 1\n>\n> print(x)\n> ```")
+        nested = "- 示例\n\n    ```python\n\n    first()\n\n    second()\n\n    ```"
+        self.assertEqual(self.markdown_process(None, nested, {}),
+                         "- 示例\n\n    ```python\n    first()\n\n    second()\n    ```")
+        literal = "    ```\n\n    literal\n\n    ```"
+        self.assertEqual(self.markdown_process(None, literal, {}), literal)
+
+    def test_html_cleanup_respects_pre_and_inline_code(self):
+        markup = (
+            '<pre><code class="language-python"><span>from pymoo import NSGA2</span>'
+            '<br>print("~~hello~~")<br># ```foo bar<br># [x] $x$</code></pre>'
+            r'<p><code>\[x\]</code> <code>$x$</code> <code>~~a~~</code> ~~正文~~</p>'
+        )
+        result = self.convert(markup, {"convert_standard_latex_delimiters": True})
+        self.assertIn('```python\nfrom pymoo import NSGA2\nprint("~~hello~~")\n'
+                      '# ```foo bar\n# [x] $x$\n```', result)
+        self.assertIn(r'`\[x\]` `$x$` `~~a~~` ~~正文~~', result)
+
+    def test_bracketed_prose_and_adjacent_formulas(self):
+        result = self.convert(
+            '<p>参见[图1]、[A,B] 和 [2025a]。<span data-math-source="x">x</span>'
+            '<span data-math-source="y">y</span></p>',
+            {"convert_standard_latex_delimiters": True},
+        )
+        self.assertEqual(result.strip(), "参见[图1]、[A,B] 和 [2025a]。$x$ $y$")
+
+    def test_editor_code_rows_keep_first_line_indentation_and_blank_lines(self):
+        markup = (
+            "<pre><div>Python</div><button>运行</button>"
+            '<div class="cm-content"><div class="cm-line"><span>from pymoo</span> import NSGA2</div>'
+            '<div class="cm-line"><br></div><div class="cm-line">algorithm = NSGA2(</div>'
+            '<div class="cm-line">&nbsp;&nbsp;&nbsp;&nbsp;pop_size=100</div>'
+            '<div class="cm-line">)</div></div></pre>'
+        )
+        self.assertEqual(self.read_formats(markup, "from pymoo import NSGA2")[0], "html")
+        self.assertEqual(self.convert(markup).strip(),
+                         "```python\nfrom pymoo import NSGA2\n\nalgorithm = NSGA2(\n"
+                         "    pop_size=100\n)\n```")
+
+    def test_single_editor_line_and_other_content_survive(self):
+        markup = (
+            '<p>示例</p><div class="cm-editor" data-language="python">'
+            '<div class="cm-gutters">1</div><div class="cm-content">'
+            '<div class="cm-line">DEAP</div></div></div><p>下一段</p>'
+        )
+        self.assertEqual(self.convert(markup).strip(), "示例\n\n```python\nDEAP\n```\n\n下一段")
+
+    def test_toolbar_and_data_language_not_mixed_into_first_code_line(self):
+        markup = ('<pre data-language="Python"><button>复制</button><code class="hljs">'
+                  'from pymoo import NSGA2\nprint("复制")</code></pre>')
+        self.assertEqual(self.convert(markup).strip(),
+                         '```python\nfrom pymoo import NSGA2\nprint("复制")\n```')
+
+    def test_fence_cleanup_does_not_depend_on_latex_support(self):
+        src = "```python\r\n\r\n$x$ and $y$\r\n\r\n```"
+        cfg = {"latex_support": False, "normalize_markdown": False}
+        self.assertEqual(self.markdown_process(None, src, cfg), "```python\r\n$x$ and $y$\r\n```")
+        self.assertEqual(self.markdown_process(None, r"\(x\)", cfg), r"\(x\)")
+
+    def test_nested_list_formulas_and_citations_are_restored(self):
+        markup = (
+            '<ol><li><p>第一行</p><p>后面<span data-math-source="x">y</span></p>'
+            '<ul><li>二层<ul><li><span data-math-source="y">z</span> [1]</li></ul></li></ul>'
+            '</li></ol>'
+        )
+        result = self.convert(markup)
+        self.assertIn("后面$x$", result)
+        self.assertIn("$y$ [1]", result)
+
+    def test_table_row_with_inline_code_keeps_its_cell_boundaries(self):
+        src = "| `model` and $q(z|x)$ | $p(x|z)$ |"
+        result = self.markdown_process(None, src, {})
+        self.assertEqual(result, r"| `model` and $q(z\vert{}x)$ | $p(x\vert{}z)$ |")
+        src = "| `$a|b$` | $5 | $10 |"
+        self.assertEqual(self.markdown_process(None, src, {}), src)
+
+    def test_dollar_spacing_between_expressions_and_currency(self):
+        for text in ("$x$ and $y$", "价格 $5 and $10, $x$ and $y$.",
+                     "ab $a\n\nbb $b$", r"原价 \$5，结果 $x_1$。", "$5$ 或 $5 + 2$"):
+            with self.subTest(text=text):
+                self.assertEqual(self.markdown_process(None, text, {}), text)
+        self.assertEqual(self.markdown_process(None, "$ x $ and $ y $", {}), "$x$ and $y$")
+        self.assertEqual(self.markdown_process(None, r"原料总价 $5。下式为 $\frac_1N$。", {}),
+                         r"原料总价 $5。下式为 $\frac{1}{N}$。")
 
     def test_thread_formulas_preserve_source_through_entire_pipeline(self):
         formulas = [
@@ -214,6 +428,62 @@ class MathConversionIntegrationTests(unittest.TestCase):
         self.assertNotIn("MDPASTETEX", markdown)
         self.assertIn(r"\frac{1}{2}", markdown)
 
+    def test_word_docx_math_or_source_modes_with_bundled_lua(self):
+        tex = r"\frac{1}{2}"
+        md = self.convert("<p>分数" + self.rendered(tex, False) + "，见[1]。</p>")
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                data = self.pandoc_self.convert_to_docx_bytes(md, Keep_original_formula=keep)
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    document = ElementTree.fromstring(archive.read("word/document.xml"))
+                text = "".join(document.itertext())
+                self.assertIn("见[1]", text)
+                self.assertNotIn("MDPASTE", text)
+                self.assertEqual(tex in text, keep)
+                self.assertEqual(len(document.findall(".//{*}f")), 0 if keep else 1)
+
+    def test_office_html_restores_tokens_before_mathml_without_printing_tex(self):
+        captured, messages, output = [], [], io.StringIO()
+        markup = "<p>计算" + self.rendered(r"\frac{1}{2}", False) + "，见[1]。</p>"
+        workflow = types.SimpleNamespace(
+            config={}, app_name="OneNote", _log=messages.append,
+            _read_clipboard=lambda: ("html", markup, False, 0),
+            html_preprocessor=types.SimpleNamespace(process=lambda x, cfg: self.html_process(None, x, cfg)),
+            markdown_preprocessor=types.SimpleNamespace(
+                process=lambda x, cfg: self.markdown_process(None, x, cfg)
+            ),
+            doc_generator=types.SimpleNamespace(
+                convert_html_to_markdown_text=lambda x, cfg: self.generator_convert(self.generator_self, x, cfg),
+                convert_markdown_to_html_text=lambda x, cfg: self.pandoc_self.convert_markdown_to_html_text(x),
+            ),
+            _convert_html_mathml_to_omml=self.convert_omml,
+            placer=types.SimpleNamespace(
+                place=lambda **values: captured.append(values) or types.SimpleNamespace(success=True)
+            ),
+            _notify_success=lambda message: None, _notify_error=messages.append,
+        )
+        modules = {**self.office_modules, "pastemd.utils.html_formatter": self.formatter}
+        with patch.dict(sys.modules, modules), contextlib.redirect_stdout(output):
+            self.office_execute(workflow)
+        self.assertEqual(messages, ["Clipboard content type: html"])
+        self.assertEqual(len(captured), 1)
+        self.assertIn(r"$\frac{1}{2}$", captured[0]["content"])
+        office = captured[0]["html"]
+        self.assertIn("<m:f>", office)
+        self.assertIn("见[1]", office)
+        self.assertNotIn("MDPASTE", office)
+        self.assertNotIn(r"12\frac", office)
+        self.assertEqual(output.getvalue(), "")
+
+    def test_powerpoint_preserves_table_math_and_converts_other_nodes_once(self):
+        data = self.pandoc_self.convert_markdown_to_html_text(r"下标 $x_1$。")
+        body = self.formatter.extract_html_body(data)
+        table = "<table><tr><td>" + body + "</td></tr></table>"
+        with patch.dict(sys.modules, self.office_modules):
+            result = self.convert_omml(table + body, skip_table_mathml=True)
+        self.assertTrue(result.startswith(table))
+        self.assertEqual(result.count("<m:sSub>"), 1)
+
     def test_thread_fraction_damage_is_repaired_on_plain_markdown_path(self):
         cases = [
             (r"\frac_12", r"\frac{1}{2}"),
@@ -242,6 +512,64 @@ class MathConversionIntegrationTests(unittest.TestCase):
         self.assertIn("x=1", result)
         self.assertIn("y=2", result)
 
+    def test_attached_display_math_does_not_swallow_prose_or_table_rows(self):
+        config = {"convert_standard_latex_delimiters": True}
+        samples = {
+            r"上文\[x+y\]下文": "上文\n$$\nx+y\n$$\n下文",
+            "$$a$$ text $$b$$": "$$\na\n$$\ntext\n$$\nb\n$$",
+            "$$a$$$$b$$": "$$\na\n$$\n\n$$\nb\n$$",
+            r"| x | \[a|b\] |": r"| x | $a\vert{}b$ |",
+            "| y | $$q(z|x)$$ |": r"| y | $q(z\vert{}x)$ |",
+        }
+        for src, expected in samples.items():
+            with self.subTest(src=src):
+                self.assertEqual(self.markdown_process(None, src, config), expected)
+                self.assertEqual(self.markdown_process(None, expected, config), expected)
+
+    def test_split_integral_keeps_differential_inside_display(self):
+        body = (r"\bar{\varepsilon}^{p}" + "\n=\n" + r"\int" + "\n"
+                + r"\sqrt{\frac{2}{3}\mathbf{D}^{p}:\mathbf{D}^{p}}")
+        src = "$$\n$$\n" + body + "\n$$\n,dt\n$$"
+        expected = "$$\n" + body + "\n" + r"\,dt" + "\n$$"
+        self.assertEqual(self.markdown_process(None, src, {}), expected)
+
+    def test_stress_matrix_emphasis_damage_and_original_tex_are_distinct(self):
+        src = r"""[
+\boldsymbol{\sigma}=
+\begin{bmatrix}
+\sigma_*x & \\tau*_{xy} & \tau_*{xz}\\*
+*\\tau*_{xy} & \sigma_*y & \\tau*_{yz}\
+\tau_*{xz} & \\tau*_{yz} & \sigma_z
+\end{bmatrix}
+]"""
+        expected = r"""$$
+\boldsymbol{\sigma}=
+\begin{bmatrix}
+\sigma_x & \tau_{xy} & \tau_{xz}\\
+\tau_{xy} & \sigma_y & \tau_{yz}\\
+\tau_{xz} & \tau_{yz} & \sigma_z
+\end{bmatrix}
+$$"""
+        self.assertEqual(self.markdown_process(None, src, {}), expected)
+        self.assertEqual(self.markdown_process(None, expected, {}), expected)
+        literal = "```latex\n" + src + "\n```"
+        self.assertEqual(self.markdown_process(None, literal, {}), literal)
+        untouched = r"\begin{bmatrix}\sigma_* & a\\*b & c\end{bmatrix}"
+        self.assertIn(untouched, self.convert(self.rendered(untouched)))
+
+    def test_squared_differences_inside_fraction_have_no_nested_dollars(self):
+        src = r"""$$
+\sigma_{\mathrm{VM}}=\sqrt{\frac{
+$\sigma_1-\sigma_2$^2+
+$\sigma_2-\sigma_3$^2+
+$\sigma_3-\sigma_1$^2
+}{2}}
+$$"""
+        result = self.markdown_process(None, src, {})
+        self.assertEqual(result.count("$"), 4)
+        for a, b in ((1, 2), (2, 3), (3, 1)):
+            self.assertIn(rf"(\sigma_{a}-\sigma_{b})^2", result)
+
     def test_valid_fraction_with_grouped_numerator_is_not_rewritten(self):
         tex = r"\frac{{a}{b}}{c}"
         result = self.markdown_process(None, "$$\n" + tex + "\n$$", {})
@@ -262,6 +590,202 @@ class MathConversionIntegrationTests(unittest.TestCase):
     def test_embedded_app_version_is_current_release(self):
         self.assertTrue(patcher.contains_const(self.app_code, patcher.APP_VERSION_NEW))
         self.assertFalse(patcher.contains_const(self.app_code, patcher.APP_VERSION_CURRENT))
+
+    def test_new_release_without_notes_still_offers_update(self):
+        checker = self.version_checker("0.1.10")
+        checker._fetch_latest_release = lambda: {"tag_name": "V0.1.11", "body": None, "html_url": None}
+        update = checker.check_update()
+        self.assertTrue(update["has_update"])
+        self.assertEqual(update["latest_version"], "0.1.11")
+        self.assertEqual(update["release_url"], "https://github.com/yesooner/MDpaste/releases/latest")
+        self.assertTrue(update["release_notes"])
+
+    def test_release_check_does_not_treat_an_error_as_current(self):
+        checker = self.version_checker("0.1.10")
+        for value in (None, [], {}, {"tag_name": "invalid"}, {"tag_name": None}):
+            checker._fetch_latest_release = lambda: value
+            self.assertIsNone(checker.check_update())
+        checker._fetch_latest_release = lambda: {"tag_name": "v0.1.10", "body": None}
+        self.assertFalse(checker.check_update()["has_update"])
+
+    def test_markdown_converter_accepts_default_and_explicit_filters(self):
+        for options in ({}, {"custom_filters": None}, {"custom_filters": []}):
+            with self.subTest(options=options):
+                result = self.markdown_convert(self.pandoc_self, "<p>hello</p>", **options)
+                self.assertIn("hello", result)
+
+    def test_configured_lua_filter_is_applied_by_real_pandoc(self):
+        with tempfile.TemporaryDirectory(prefix="mdpaste-filter-") as tmp:
+            lua_filter = Path(tmp) / "replace.lua"
+            lua_filter.write_text(
+                'function Str(el) if el.text == "BEFORE" then el.text = "AFTER" end return el end\n',
+                encoding="utf-8",
+            )
+            result = self.generator_convert(
+                self.generator_self, "<p>BEFORE</p>",
+                {"pandoc_filters_by_conversion": {"html_to_md": [str(lua_filter)]}},
+            )
+            self.assertIn("AFTER", result)
+            self.assertNotIn("BEFORE", result)
+
+    def test_actual_md_workflow_reaches_paste_stage_for_html(self):
+        captured = []
+        errors = []
+        notifications = []
+        markup = "<p>示例</p>" + self.rendered(r"\frac{1}{2}")
+        workflow = types.SimpleNamespace(
+            _read_clipboard=lambda: ("html", markup),
+            _log=lambda message: None,
+            _build_md_config=lambda: {},
+            html_preprocessor=types.SimpleNamespace(
+                process=lambda content, config: self.html_process(None, content, config)
+            ),
+            doc_generator=types.SimpleNamespace(
+                convert_html_to_markdown_text=lambda content, config: self.generator_convert(
+                    self.generator_self, content, config
+                )
+            ),
+            markdown_preprocessor=types.SimpleNamespace(
+                process=lambda content, config: self.markdown_process(None, content, config)
+            ),
+            placer=types.SimpleNamespace(
+                place=lambda *, content, config: (
+                    captured.append(content) or types.SimpleNamespace(success=True)
+                )
+            ),
+            _notify_success=notifications.append,
+            _notify_error=errors.append,
+        )
+        with patch.dict(sys.modules, {"pastemd.utils.html_formatter": self.formatter}):
+            self.workflow_execute(workflow)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(len(captured), 1)
+        self.assertIn("$$\n" + r"\frac{1}{2}" + "\n$$", captured[0])
+
+    def test_citations_and_reference_types_do_not_become_math(self):
+        markup = (
+            "<p>研究依据[1–4]，材料输入[4,9]。</p>"
+            "<p>[1] Author. Article[J]. 2025.</p>"
+            "<p>[2] 文档[EB/OL]. 2025[2026-10-14].</p>"
+        )
+        result = self.convert(markup, {"convert_standard_latex_delimiters": True})
+        for value in ("[1–4]", "[4,9]", "[1]", "[J]", "[EB/OL]", "[2026-10-14]"):
+            self.assertIn(value, result)
+        self.assertNotIn("$$", result)
+
+    def test_citation_in_table_does_not_split_the_row(self):
+        markup = (
+            "<table><tr><th>试验</th><th>依据</th></tr>"
+            "<tr><td>拉伸</td><td>ASTM D3039[5]</td></tr></table>"
+        )
+        result = self.convert(markup, {"convert_standard_latex_delimiters": True})
+        self.assertNotIn("$$", result)
+        row = next(line for line in result.splitlines() if "D3039" in line)
+        self.assertEqual(row.count("|"), 3)
+        self.assertIn("[5]", row)
+
+    def test_mixed_markdown_bold_in_html_is_restored(self):
+        result = self.convert("<p>**研究范围：**以RVE为主线。</p>")
+        self.assertIn("**研究范围：**", result)
+        self.assertNotIn(r"\*\*", result)
+        parsed = subprocess.run(
+            [str(self.pandoc), "-f", "gfm+tex_math_dollars", "-t", "json"],
+            input=result.encode("utf-8"), capture_output=True, check=True,
+        )
+        self.assertIn(b'"t":"Strong"', parsed.stdout.replace(b" ", b""))
+
+    def test_literal_bold_and_references_inside_code_are_unchanged(self):
+        code = '**literal** [1] [J]'
+        markup = '<pre><code class="language-python">' + html.escape(code) + '</code></pre>'
+        result = self.convert(markup, {"convert_standard_latex_delimiters": True})
+        self.assertIn(code, result)
+
+    def test_real_formula_and_citation_can_share_a_paragraph(self):
+        tex = r"E_{\mathrm{eff}}=\frac{1}{2}E_0"
+        markup = '<p>有效刚度' + self.rendered(tex, False) + '，见[1–4]。</p>'
+        result = self.convert(markup, {"convert_standard_latex_delimiters": True})
+        self.assertIn('$' + tex + '$', result)
+        self.assertIn('[1–4]', result)
+        self.assertNotIn('$$', result)
+
+    def test_upload_source_names_are_removed_from_plain_markdown(self):
+        label = "user-abcdefghijklmnopqrstuvwx/1…"
+        source = "书中讨论双周期。" + label + " " + label + "\n\n下一段。"
+        result = self.markdown_process(None, source, {})
+        self.assertEqual(result, "书中讨论双周期。\n\n下一段。")
+
+    def test_upload_names_in_html_do_not_remove_web_sources(self):
+        label = "user-abcdefghijklmnopqrstuvwx/1…"
+        markup = (
+            "<p>双周期模型。<span><span><span> " + label + "</span></span></span>"
+            '<a href="https://example.test/reference">NASA</a></p>'
+        )
+        result = self.convert(markup)
+        self.assertNotIn(label, result)
+        self.assertIn("双周期模型。", result)
+        self.assertIn("[NASA](https://example.test/reference)", result)
+
+    def test_upload_paths_inside_code_links_and_images_are_preserved(self):
+        label = "user-abcdefghijklmnopqrstuvwx/1.png"
+        source = (
+            "`" + label + "`\n\n```python\nname = '" + label + "'\n```\n\n"
+            "![" + label + "](https://example.test/picture.png)\n\n"
+            "[" + label + "](sandbox:/mnt/data/picture.png)"
+        )
+        result = self.markdown_process(None, source, {})
+        self.assertEqual(result.count(label), source.count(label))
+        self.assertIn("`" + label + "`", result)
+        self.assertIn("name = '" + label + "'", result)
+        self.assertIn("![" + label + "](https://example.test/picture.png)", result)
+        self.assertIn("[" + label + "](sandbox:/mnt/data/picture.png)", result)
+
+    def test_real_image_and_download_link_survive_html_cleanup(self):
+        label = "user-abcdefghijklmnopqrstuvwx/1.png"
+        markup = (
+            '<p><span>' + label + '</span></p>'
+            '<p><img src="https://example.test/picture.png" alt="' + label + '"></p>'
+            '<p><a href="sandbox:/mnt/data/picture.png">' + label + '</a></p>'
+        )
+        result = self.convert(markup)
+        self.assertEqual(result.count(label), 2)
+        self.assertIn("![" + label + "](https://example.test/picture.png)", result)
+        self.assertIn("[" + label + "](sandbox:/mnt/data/picture.png)", result)
+
+    def test_data_math_source_keeps_inline_and_display_formulas(self):
+        inline = r"\mathbf C=\mathbf C(x_2,x_3)"
+        display = r"\bar q=\frac1l\sum_\gamma l_\gamma q^{(\gamma)}"
+        markup = (
+            '<p>材料分布<span data-math-source="' + html.escape(inline, quote=True)
+            + '" data-math-display="false">BROKEN_INLINE_RENDERING</span>。</p>'
+            '<span data-math-source="' + html.escape(display, quote=True)
+            + '" data-math-display="true">BROKEN_DISPLAY_RENDERING</span>'
+        )
+        result = self.convert(markup, {"convert_standard_latex_delimiters": True})
+        self.assertIn("$" + inline + "$", result)
+        self.assertIn("$$\n" + display + "\n$$", result)
+        self.assertNotIn("BROKEN_", result)
+
+    def test_data_math_source_in_a_table_stays_inline(self):
+        tex = r"N_\alpha N_\beta N_\gamma"
+        markup = (
+            '<table><tr><th>模型</th><th>数量</th></tr><tr><td>三周期</td><td>'
+            '<span data-math-source="' + html.escape(tex, quote=True)
+            + '" data-math-display="false">\\(' + tex + '\\)</span>'
+            '</td></tr></table>'
+        )
+        result = self.convert(markup, {"convert_standard_latex_delimiters": True})
+        row = next(line for line in result.splitlines() if "三周期" in line)
+        self.assertIn("$" + tex + "$", row)
+        self.assertEqual(row.count("|"), 3)
+        self.assertNotIn("$$", result)
+
+    def test_display_metadata_on_parent_is_preserved(self):
+        for wrapper in ('span class="katex-display"', 'div class="math display"',
+                        'mjx-container display="true"'):
+            with self.subTest(wrapper=wrapper):
+                markup = f'<{wrapper}><span data-math-source="x_1">x</span></{wrapper.split()[0]}>'
+                self.assertEqual(self.convert(markup).strip(), "$$\nx_1\n$$")
 
 
 if __name__ == "__main__":
