@@ -114,25 +114,23 @@ class PortableLauncherTests(unittest.TestCase):
         self.assertNotIn("\n - `tools/build_portable_launcher.ps1`", modifications)
 
     def test_release_metadata_uses_current_patch_version(self):
-        docs = "\n".join(
-            [
-                (ROOT / "README.md").read_text(encoding="utf-8"),
-                (ROOT / "i18n" / "README.en.md").read_text(encoding="utf-8"),
-                (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8"),
-                (ROOT / "MODIFICATIONS.md").read_text(encoding="utf-8"),
-                (ROOT / "UPSTREAM_COMPARISON.md").read_text(encoding="utf-8"),
-                (ROOT / "SOURCE.md").read_text(encoding="utf-8"),
-                (ROOT / "GITHUB_UPLOAD_STEPS.md").read_text(encoding="utf-8"),
-                (ROOT / "build-release.ps1").read_text(encoding="utf-8"),
-            ]
-        )
-
-        self.assertIn("MDPASTE-portable-v0.1.10.zip", docs)
-        self.assertIn("MDPASTE Portable v0.1.10", docs)
-        self.assertIn('[string]$Version = "0.1.10"', docs)
-        self.assertNotIn("MDPASTE-portable-v0.1.2.zip", docs)
-        self.assertNotIn("Portable release version: `v0.1.2`", docs)
-        self.assertNotIn("MDPASTE-portable-v0.1.7.2.zip", docs)
+        version = "0.1.20"
+        for name in ("README.md", "i18n/README.en.md", "i18n/README.zh-CN.md",
+                     "RELEASE_NOTES.md", "GITHUB_UPLOAD_STEPS.md"):
+            with self.subTest(name=name):
+                doc = (ROOT / name).read_text(encoding="utf-8")
+                self.assertIn(f"MDPASTE-portable-v{version}.zip", doc)
+                self.assertNotIn("MDPASTE-portable-v0.1.10.zip", doc)
+        for name in ("MODIFICATIONS.md", "UPSTREAM_COMPARISON.md", "SOURCE.md", "CHANGELOG.md"):
+            with self.subTest(name=name):
+                self.assertIn(f"v{version}", (ROOT / name).read_text(encoding="utf-8"))
+        for name in ("build-release.ps1", "build-installer.ps1"):
+            with self.subTest(name=name):
+                self.assertIn(f'[string]$Version = "{version}"', (ROOT / name).read_text(encoding="utf-8"))
+        self.assertIn(f'#define AppVersion "{version}"', (ROOT / "installer.iss").read_text(encoding="utf-8"))
+        source = (ROOT / "tools/MdPastePortableLauncher.cs").read_text(encoding="utf-8")
+        self.assertIn(f'AssemblyInformationalVersion("{version}")', source)
+        self.assertIn(f'AssemblyFileVersion("{version}.0")', source)
 
     def test_native_launcher_exits_before_touching_config_when_app_is_running(self):
         source = (ROOT / "tools" / "MdPastePortableLauncher.cs").read_text(encoding="utf-8")

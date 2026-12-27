@@ -1,6 +1,6 @@
 ﻿# Modifications from Upstream PasteMD
 
-This repository redistributes upstream PasteMD `v0.1.6.8` as MDPASTE Portable `v0.1.10`.
+This repository redistributes upstream PasteMD `v0.1.6.8` as MDPASTE Portable `v0.1.20`.
 
 The release package includes the upstream application binary:
 
@@ -9,7 +9,7 @@ The release package includes the upstream application binary:
 
 The changes published in this repository include both portable packaging changes and modified upstream resource files that were visible in the packaged runtime.
 
-`v0.1.10` includes a PyInstaller archive patch applied to `MdPaste.exe`. The corresponding patch script is committed as `tools/patch_release_exe.py`.
+`v0.1.20` includes a PyInstaller archive patch applied to `MdPaste.exe`. The corresponding patch script is committed as `tools/patch_release_exe.py`.
 
 ## Modified Upstream Resource Files
 
@@ -119,7 +119,7 @@ If the folder is moved, users should run this script again to refresh the schedu
 
 Release packaging script.
 
-It creates `dist\MDPASTE-portable-v0.1.10.zip` from:
+It creates `dist\MDPASTE-portable-v0.1.20.zip` from:
 
 - upstream binary/runtime files: `MdPaste.exe`, `_internal`
 - native launcher: `MdPaste-portable-launcher.exe`
@@ -132,7 +132,7 @@ It intentionally does not include local runtime state such as `portable-data` co
 
 Builds the optional Windows installer using Inno Setup.
 
-It checks required runtime inputs, locates `ISCC.exe`, and produces `dist\MDPASTE-Setup-v0.1.10.exe`.
+It checks required runtime inputs, locates `ISCC.exe`, and produces `dist\MDPASTE-Setup-v0.1.20.exe`.
 
 ### `installer.iss`
 
@@ -142,7 +142,7 @@ It installs the bundled runtime, launcher scripts, documentation, and creates St
 
 ### `tools\patch_release_exe.py`
 
-Patch script for the bundled PyInstaller executable.
+Patch script for the bundled PyInstaller executable. On Windows the patch environment needs `pywin32` to write the version resource on a temporary copy of the bootloader before reattaching the archive. This is not an end-user dependency.
 
 It updates the embedded Python archive in `MdPaste.exe` to:
 
@@ -165,7 +165,7 @@ Keep this file beside `patch_release_exe.py` when applying the patch. It is embe
 
 The Windows tray uses a persistent, executable-path-specific icon identity in `portable-data\Local\PasteMD\tray-icon.txt`. Display changes update the existing icon, and taskbar recreation can restore a missing one. Shutdown removes the icon before releasing the single-instance lock. A forced termination bypasses cleanup, so the next launch also removes a stale registration for the same identity. This does not reset Explorer or touch other applications' icons.
 
-### Local reliability fixes (not a new release)
+### Reliability fixes in v0.1.20
 
 - `pastemd/utils/markdown_regions.py` shares code boundaries between HTML conversion, TeX repair and layout. It preserves CodeMirror rows, code examples and internal whitespace, and fixes leading blank lines across languages and fence styles.
 - `pastemd/utils/clipboard_guard.py` restricts CF_HTML to the selected fragment and guards temporary writes, paste and restoration against newer clipboard contents. Plain-text logs no longer contain a clipboard preview. Existing logs are not modified.

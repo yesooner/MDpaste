@@ -694,30 +694,20 @@ class ExeBackupTests(unittest.TestCase):
 
 
 class AppVersionPatchTests(unittest.TestCase):
-    def test_patch_script_updates_embedded_app_version_constant(self):
-        APP_VERSION_OLD = getattr(patcher, "APP_VERSION_OLD", None)
-        APP_VERSION_CURRENT = getattr(patcher, "APP_VERSION_CURRENT", None)
-        APP_VERSION_NEW = getattr(patcher, "APP_VERSION_NEW", None)
+    def test_upgrade_supported_versions_and_reapply(self):
+        for version in ("0.1.6.9rc1", "0.1.8", "0.1.9", "0.1.10", "0.1.20"):
+            with self.subTest(version=version):
+                code = compile(f"__version__ = {version!r}", "pastemd/__init__.py", "exec")
+                patched = patcher.patch_app_version(code)
+                namespace = {}
+                exec(patched, namespace)
+                self.assertEqual(namespace["__version__"], "0.1.20")
+                self.assertIs(patcher.patch_app_version(patched), patched)
 
-        self.assertEqual(APP_VERSION_OLD, "0.1.6.9rc1")
-        self.assertEqual(APP_VERSION_CURRENT, "0.1.9")
-        self.assertEqual(APP_VERSION_NEW, "0.1.10")
-
-        raw_code = compile('VERSION = "0.1.6.9rc1"\n', "pastemd/__init__.py", "exec")
-        patched, changed = patcher.replace_const(raw_code, APP_VERSION_OLD, APP_VERSION_NEW)
-
-        self.assertTrue(changed)
-        self.assertIn(APP_VERSION_NEW, patched.co_consts)
-        self.assertNotIn(APP_VERSION_OLD, patched.co_consts)
-
-        current_code = compile('VERSION = "0.1.9"\n', "pastemd/__init__.py", "exec")
-        patched, changed = patcher.replace_const(
-            current_code, APP_VERSION_CURRENT, APP_VERSION_NEW
-        )
-
-        self.assertTrue(changed)
-        self.assertIn(APP_VERSION_NEW, patched.co_consts)
-        self.assertNotIn(APP_VERSION_CURRENT, patched.co_consts)
+    def test_reject_unknown_version(self):
+        code = compile('old = "0.1.10"\n__version__ = "0.2.0"', "pastemd/__init__.py", "exec")
+        with self.assertRaisesRegex(RuntimeError, "embedded application version"):
+            patcher.patch_app_version(code)
 
 
 if __name__ == "__main__":

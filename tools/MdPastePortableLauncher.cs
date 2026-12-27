@@ -6,6 +6,10 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion("0.1.20.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.1.20.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.20")]
+
 internal static class MdPastePortableLauncher
 {
     private const string AppExeName = "MdPaste.exe";

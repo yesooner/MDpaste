@@ -1,6 +1,6 @@
 ﻿#define AppName "MDPASTE"
 #ifndef AppVersion
-#define AppVersion "0.1.10"
+#define AppVersion "0.1.20"
 #endif
 #define AppPublisher "yesooner"
 #define AppExeName "MdPaste.exe"
@@ -9,6 +9,7 @@
 AppId={{E3A35353-6A62-4F84-A674-3B4E6875A9C7}
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 AppPublisher={#AppPublisher}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}

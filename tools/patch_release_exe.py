@@ -1,3 +1,4 @@
+import dis
 import marshal
 import importlib.util
 import os
@@ -17,9 +18,8 @@ NEW_CODE_BLOCK_PATTERN = (
     r"|(?:[ \t]{4}|\t)[^\n]*(?:\n(?:[ \t]{4}|\t)[^\n]*)*)"
     r"|(`+)[^\n]*?\3"
 )
-APP_VERSION_OLD = "0.1.6.9rc1"
-APP_VERSION_CURRENT = "0.1.9"
-APP_VERSION_NEW = "0.1.10"
+APP_VERSION_PREVIOUS = ("0.1.6.9rc1", "0.1.8", "0.1.9", "0.1.10")
+APP_VERSION_NEW = "0.1.20"
 UPDATE_API_OLD = "https://api.github.richqaq.cn/repos/RICHQAQ/PasteMD/releases/latest"
 UPDATE_API_NEW = "https://api.github.com/repos/yesooner/MDpaste/releases/latest"
 ABOUT_URL_OLD = "http://pastemd.richqaq.cn"
@@ -925,6 +925,53 @@ def contains_const(code, target):
     return False
 
 
+def patch_app_version(code):
+    """Upgrade known distributions without downgrading an unknown newer build."""
+    previous = None
+    for instr in dis.get_instructions(code):
+        if instr.opname == "STORE_NAME" and instr.argval == "__version__":
+            if previous is None or previous.opname != "LOAD_CONST":
+                break
+            if previous.argval == APP_VERSION_NEW:
+                return code
+            if previous.argval not in APP_VERSION_PREVIOUS:
+                break
+            consts = list(code.co_consts)
+            consts[previous.arg] = APP_VERSION_NEW
+            return code.replace(co_consts=tuple(consts))
+        previous = instr
+    raise RuntimeError("Did not find the embedded application version")
+
+
+def stamp_windows_version(bootloader):
+    """Edit only the staged PE resources, before appending the PyInstaller archive."""
+    import win32api
+    import win32verstamp
+
+    version = APP_VERSION_NEW + ".0"
+    strings = {
+        "FileDescription": "MDPASTE Portable",
+        "FileVersion": version,
+        "OriginalFilename": "MdPaste.exe",
+        "ProductName": "MDPASTE Portable",
+        "ProductVersion": APP_VERSION_NEW,
+    }
+    resource = win32verstamp.VS_VERSION_INFO(
+        *map(int, version.split(".")), strings,
+        {"Translation": struct.pack("<HH", 0x0409, 1252)}, is_dll=0,
+    )
+    handle = win32api.BeginUpdateResource(str(bootloader), False)
+    try:
+        win32api.UpdateResource(handle, 16, 1, resource, 0)  # RT_VERSION
+    except BaseException:
+        win32api.EndUpdateResource(handle, True)
+        raise
+    win32api.EndUpdateResource(handle, False)
+    product = win32api.GetFileVersionInfo(str(bootloader), r"\StringFileInfo\040904E4\ProductVersion")
+    if product != APP_VERSION_NEW:
+        raise RuntimeError("Failed to update the Windows product version")
+
+
 def replace_code_object(code, target_name, replacement):
     changed = False
     consts = []
@@ -1411,17 +1458,7 @@ def main():
             pyz_toc.append((name, (0, 0, 0)))
 
     app_code = marshal.loads(extract_pyz_entry(original_pyz, toc_dict["pastemd"]))
-    app_code, version_changed = replace_const(app_code, APP_VERSION_OLD, APP_VERSION_NEW)
-    app_code, current_version_changed = replace_const(
-        app_code, APP_VERSION_CURRENT, APP_VERSION_NEW
-    )
-    version_changed = version_changed or current_version_changed
-    app_code, legacy_version_changed = replace_const(app_code, "0.1.8", APP_VERSION_NEW)
-    version_changed = version_changed or legacy_version_changed
-    if not (version_changed or contains_const(app_code, APP_VERSION_NEW)):
-        raise RuntimeError("Did not find the embedded application version")
-    if version_changed:
-        patched_entries["pastemd"] = app_code
+    patched_entries["pastemd"] = patch_app_version(app_code)
 
     write_pyz(
         patched_pyz,
@@ -1456,6 +1493,11 @@ def main():
 
         archive_path = tmp_path / "patched.pkg"
         write_carchive(archive_path, writer_entries, pylib)
+        if os.name == "nt":
+            bootloader = tmp_path / "MdPaste-bootloader.exe"
+            bootloader.write_bytes(prefix)
+            stamp_windows_version(bootloader)
+            prefix = bootloader.read_bytes()
         candidate = prefix + archive_path.read_bytes()
         new_start, _, new_offset, new_size, _, _ = find_carchive_cookie(candidate)
         new_entries = parse_carchive_toc(candidate, new_start, new_offset, new_size)

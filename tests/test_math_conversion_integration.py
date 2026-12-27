@@ -110,8 +110,7 @@ class MathConversionIntegrationTests(unittest.TestCase):
             update_code, _ = patcher.replace_const(
                 update_code, patcher.UPDATE_API_OLD, patcher.UPDATE_API_NEW,
             )
-            for old_version in (patcher.APP_VERSION_OLD, patcher.APP_VERSION_CURRENT, "0.1.8"):
-                app_code, _ = patcher.replace_const(app_code, old_version, patcher.APP_VERSION_NEW)
+            app_code = patcher.patch_app_version(app_code)
 
         else:
             replacements = {}
@@ -575,38 +574,47 @@ $$"""
         result = self.markdown_process(None, "$$\n" + tex + "\n$$", {})
         self.assertIn(tex, result)
 
-    def test_update_checker_detects_010_as_newer_than_09(self):
-        checker = self.version_checker("0.1.9")
+    def test_update_checker_detects_020_as_newer_than_010(self):
+        checker = self.version_checker("0.1.10")
         checker._fetch_latest_release = lambda: {
-            "tag_name": "v0.1.10",
-            "html_url": "https://github.com/yesooner/MDpaste/releases/tag/v0.1.10",
+            "tag_name": "v0.1.20",
+            "html_url": "https://github.com/yesooner/MDpaste/releases/tag/v0.1.20",
             "body": "Formula conversion fixes",
         }
         update = checker.check_update()
         self.assertTrue(update["has_update"])
-        self.assertEqual(update["latest_version"], "0.1.10")
+        self.assertEqual(update["latest_version"], "0.1.20")
         self.assertEqual(checker.GITHUB_API_URL, patcher.UPDATE_API_NEW)
 
     def test_embedded_app_version_is_current_release(self):
-        self.assertTrue(patcher.contains_const(self.app_code, patcher.APP_VERSION_NEW))
-        self.assertFalse(patcher.contains_const(self.app_code, patcher.APP_VERSION_CURRENT))
+        namespace = {}
+        exec(self.app_code, namespace)
+        self.assertEqual(namespace["__version__"], "0.1.20")
+        if os.name == "nt" and os.environ.get("MDPASTE_TEST_EMBEDDED_ONLY") == "1":
+            import win32api
+            for name in ("MdPaste.exe", "MdPaste-portable-launcher.exe"):
+                path = str(ROOT / name)
+                lang, page = win32api.GetFileVersionInfo(path, r"\VarFileInfo\Translation")[0]
+                key = rf"\StringFileInfo\{lang:04x}{page:04x}\ProductVersion"
+                self.assertEqual(win32api.GetFileVersionInfo(path, key), namespace["__version__"], name)
 
     def test_new_release_without_notes_still_offers_update(self):
-        checker = self.version_checker("0.1.10")
-        checker._fetch_latest_release = lambda: {"tag_name": "V0.1.11", "body": None, "html_url": None}
+        checker = self.version_checker("0.1.9")
+        checker._fetch_latest_release = lambda: {"tag_name": "V0.1.20", "body": None, "html_url": None}
         update = checker.check_update()
         self.assertTrue(update["has_update"])
-        self.assertEqual(update["latest_version"], "0.1.11")
+        self.assertEqual(update["latest_version"], "0.1.20")
         self.assertEqual(update["release_url"], "https://github.com/yesooner/MDpaste/releases/latest")
         self.assertTrue(update["release_notes"])
 
     def test_release_check_does_not_treat_an_error_as_current(self):
-        checker = self.version_checker("0.1.10")
+        checker = self.version_checker("0.1.20")
         for value in (None, [], {}, {"tag_name": "invalid"}, {"tag_name": None}):
             checker._fetch_latest_release = lambda: value
             self.assertIsNone(checker.check_update())
-        checker._fetch_latest_release = lambda: {"tag_name": "v0.1.10", "body": None}
-        self.assertFalse(checker.check_update()["has_update"])
+        for tag in ("v0.1.10", "v0.1.20"):
+            checker._fetch_latest_release = lambda: {"tag_name": tag, "body": None}
+            self.assertFalse(checker.check_update()["has_update"])
 
     def test_markdown_converter_accepts_default_and_explicit_filters(self):
         for options in ({}, {"custom_filters": None}, {"custom_filters": []}):

@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.1.20] - 2026-12-27
+
+- Preserve TeX and code-block contents, including Python imports, indentation and internal blank lines.
+- Keep new clipboard content safe during conversion and limit HTML processing to the selected fragment.
+- Clean up the tray icon on exit and recover it after Explorer restarts.
+- Protect existing configuration and improve Office paste error handling.
+- Align the app, Windows launcher and packaging defaults at 0.1.20. Existing 0.1.10 builds can be patched directly.
+
 ## [v0.1.10] - 2026-10-13
 
 ### Fixed
